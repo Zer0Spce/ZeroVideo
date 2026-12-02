@@ -135,6 +135,11 @@ async Task VerifyTextSendConfirmationAsync()
         "Already confirmed request must never be sent again.");
     // Live regression: the user bubble is collapsed, a stale duplicate
     // remains in the editable composer, and the Stop square is active.
+    // SetContent uses document.open/write and can retain global lexical bindings.
+    // Use a fresh page so the earlier fixture's const input cannot collide.
+    await page.CloseAsync();
+    page=await browser.NewPageAsync();
+    page.PageError += (_,error)=>Console.WriteLine("Browser fixture error: "+error);
     await page.SetContentAsync("""
         <main><section id="conversation"></section></main>
         <div id="prompt-textarea" contenteditable="true" style="min-height:30px;border:1px solid gray"></div>
@@ -166,13 +171,15 @@ async Task VerifyTextSendConfirmationAsync()
         });
         </script>
         """);
+    Check(await page.EvaluateAsync<bool>("typeof window.busyFor === 'function' && window.sent === 0"),
+        "Collapsed-message fixture script must initialize successfully.");
     var stops=new[]{"[data-testid='stop-button']"};
     await ChatGptComposer.EnterTextPromptAsync(page,inputs,stops,
         "Full master outline prompt\nZV_TEST_COLLAPSED","ZV_TEST_COLLAPSED",null,CancellationToken.None);
     Check(!await page.EvaluateAsync<bool>("window.pastedWhileBusy"),
         "A new prompt must not be pasted while the previous Stop control is active.");
     await ChatGptComposer.SendTextAndConfirmAsync(page,inputs,send,"ZV_TEST_COLLAPSED",
-        null,CancellationToken.None,stops,idleBeforePaste:true);
+        Console.WriteLine,CancellationToken.None,stops,idleBeforePaste:true);
     Check(await page.EvaluateAsync<int>("window.sent")==1 &&
         (await page.Locator("#prompt-textarea").InnerTextAsync()).Contains("ZV_TEST_COLLAPSED"),
         "Generation after Send is a valid handoff despite a collapsed user bubble and stale draft.");
