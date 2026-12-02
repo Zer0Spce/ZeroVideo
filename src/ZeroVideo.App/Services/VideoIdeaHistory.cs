@@ -22,6 +22,24 @@ public sealed class VideoIdeaHistory
         _path = Path.Combine(directory, "video-idea-history-v1.json");
         if (File.Exists(_path))
             _entries.AddRange(JsonSerializer.Deserialize<List<Entry>>(File.ReadAllText(_path)) ?? []);
+        // Import queue titles from prior versions, including completed rows.
+        // A queue can be cleared later without erasing its topic history.
+        foreach(var name in new[]{"shorts-recovery.json","longform-recovery.json"})
+        {
+            var queue=Path.Combine(directory,name);
+            if(!File.Exists(queue))continue;
+            try
+            {
+                using var doc=JsonDocument.Parse(File.ReadAllText(queue));
+                if(doc.RootElement.ValueKind!=JsonValueKind.Array)continue;
+                foreach(var row in doc.RootElement.EnumerateArray())
+                {
+                    var title=Read(row,"Idea");
+                    if(title.Length>0)Add(new("",title,""));
+                }
+            }
+            catch(Exception ex) when(ex is JsonException or IOException or UnauthorizedAccessException) { }
+        }
         // Migrate prior successful structured responses captured by ZeroVideo.
         // This also recovers ideas shown by older versions, when available.
         var old = Path.Combine(directory, "chatgpt-json");
@@ -81,26 +99,46 @@ public sealed class VideoIdeaHistory
         return common >= minimum && common >= Math.Min(a.Count, b.Count) * fraction;
     }
 
+    public static string StripEpisodeNumber(string title) =>
+        Regex.Replace(title,@"^(?:Episode|EP)\s*\d+\s*[-:.–]\s*","",
+            RegexOptions.IgnoreCase);
+
     public static bool IsDuplicate(Entry a, Entry b)
     {
         if (Key(a.Title) == Key(b.Title)) return true;
-        var ta = Words(a.Title); var tb = Words(b.Title);
+        var ta = Words(StripEpisodeNumber(a.Title)); var tb = Words(StripEpisodeNumber(b.Title));
         if (ta.SetEquals(tb) && ta.Count > 0) return true;
         if (Similar(ta, tb, 3, .72)) return true;
         if (!RelatedNiche(a.Niche, b.Niche)) return false;
         return Similar(ta, tb, 2, .48) && Similar(Words(a.Hook), Words(b.Hook), 4, .52);
     }
 
+    public IReadOnlyList<Entry> All => _entries.ToArray();
     public IReadOnlyList<Entry> ForNiche(string niche) =>
-        _entries.Where(e => RelatedNiche(e.Niche, niche)).TakeLast(250).ToArray();
+        _entries.Where(e => RelatedNiche(e.Niche, niche) || string.IsNullOrWhiteSpace(e.Niche))
+            .TakeLast(250).ToArray();
+
+    // Recycling only bypasses previous sessions, never duplicates in this batch.
+    public bool CanAccept(Entry candidate, bool allowRecycled, IEnumerable<Entry> batch) =>
+        !batch.Any(e=>IsDuplicate(e,candidate)) && (allowRecycled || !Contains(candidate));
+
+    public void RememberTitles(IEnumerable<string> titles)
+    {
+        foreach(var title in titles.Select(t=>t.Trim()).Where(t=>t.Length>0))
+            Add(new("",title,""));
+    }
     public bool Contains(Entry candidate) => _entries.Any(e => IsDuplicate(e, candidate));
 
     public void Add(Entry entry)
     {
         // Keep original title and hook as prompt context; retain all history
         // rather than evicting older titles after a few batches.
-        if (!_entries.Any(e => Key(e.Title) == Key(entry.Title)))
+        var index=_entries.FindIndex(e=>Key(e.Title)==Key(entry.Title));
+        if(index<0)
             _entries.Add(entry);
+        else if(string.IsNullOrWhiteSpace(_entries[index].Hook) &&
+                !string.IsNullOrWhiteSpace(entry.Hook))
+            _entries[index]=entry;
     }
 
     public void Save()
