@@ -51,7 +51,7 @@ Return exactly ONE Markdown fenced json code block with no text outside the bloc
 """;
     }
 
-    public string BuildChapter(VideoProject p, ProjectChapter chapter, int chapterIndex)
+    public string BuildChapter(VideoProject p, ProjectChapter chapter, int chapterIndex, bool localFlux = false)
     {
         var lowWords = Math.Max(100, (int)Math.Round(chapter.TargetSeconds / 60.0 * 125));
         var highWords = Math.Max(lowWords + 40, (int)Math.Round(chapter.TargetSeconds / 60.0 * 150));
@@ -65,6 +65,15 @@ Return exactly ONE Markdown fenced json code block with no text outside the bloc
         var isOpeningChapter = chapterIndex == 0;
         var isFinalChapter = chapterIndex == p.Chapters.Count - 1;
         var exampleRole = isOpeningChapter ? "hook" : "setup";
+        var fluxVisualRules = localFlux ? """
+LOCAL FLUX SCHNELL IMAGE PROMPT RULES (imagePrompt only; narration remains unchanged):
+- Write a short concrete visual description, typically 30–70 words, of ONE moment: actual subject, action, setting, camera framing and selected art style.
+- State the intended number and identities of visible characters where known. Each appears once, in a distinct position. Names mentioned only in narration do not become background characters.
+- Prefer simple readable gestures and clear spacing between people; avoid overlapping bodies, complex finger poses or unnecessary crowds. Keep all essential subjects required by the story.
+- For visible faces describe coherent features and natural eye direction; for visible hands describe the actual action, a simple natural pose and style-appropriate finger count. Do not force hands or full bodies into face/object close-ups.
+- If the story beat concerns an object, location or document, describe that subject without people unless the action requires a person.
+- Preserve each character's recognizable design, clothing and proportions. Use positive visual descriptions rather than long lists of defects or contradictory instructions.
+""" : "";
         var storyBoundaryRules = isOpeningChapter && isFinalChapter
             ? """
 STORY BOUNDARY REQUIREMENTS — THIS IS BOTH THE OPENING AND FINAL CHAPTER:
@@ -116,6 +125,7 @@ PREVIOUS CHAPTER: {{previous}}
 NEXT CHAPTER: {{next}}
 
 {{storyBoundaryRules}}
+{{fluxVisualRules}}
 
 Write an engaging, natural narration for only this chapter and split it into EXACTLY {{sceneCount}} scenes.
 Each scene is one voiceover beat and one target image. The narration must flow continuously when all {{sceneCount}} scene narration fields are joined in order.
