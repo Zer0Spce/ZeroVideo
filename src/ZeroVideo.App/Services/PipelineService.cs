@@ -114,6 +114,9 @@ public sealed class PipelineService(ChatGptBrowserService chat, ClipchampTtsServ
             // scene, preserving all already generated media on failure.
             await localImages.EnsureFluxLoaderReadyAsync(log,ct);
         }
+        if(settings.ImageGenerationEngine=="Local ComfyUI" &&
+           settings.LocalImageCheckpointFile==LocalImageService.QwenTurboChoice)
+            await localImages.EnsureQwenReadyAsync(ct);
         var all = project.Chapters.SelectMany(c => c.Scenes.Select(s => (Chapter: c, Scene: s))).ToList();
 
         if (project.VisualAssetVersion.GetValueOrDefault() < ProjectMedia.CurrentGeneratedAssetVersion)
