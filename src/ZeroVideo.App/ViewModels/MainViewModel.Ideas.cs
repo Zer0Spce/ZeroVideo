@@ -6,6 +6,7 @@ using System.Xml.Linq;
 using System.Xml;
 using System.Windows.Input;
 using ZeroVideo.App.Infrastructure;
+using ZeroVideo.App.Services;
 
 namespace ZeroVideo.App.ViewModels;
 
@@ -30,6 +31,7 @@ public sealed partial class MainViewModel
     public string IdeaStatus { get => _ideaStatus; set => Set(ref _ideaStatus, value); }
     public ObservableCollection<VideoIdea> GeneratedIdeas { get; } = [];
     public ICommand GenerateIdeasCommand { get; private set; } = null!;
+    public ICommand ViewIdeaHistoryCommand { get; private set; } = null!;
     public ICommand QueueSelectedIdeaCommand { get; private set; } = null!;
     public ICommand QueueSelectedIdeasToLongFormCommand { get; private set; } = null!;
     public ICommand UseSelectedIdeaCommand { get; private set; } = null!;
@@ -40,6 +42,7 @@ public sealed partial class MainViewModel
 
     private void InitializeIdeasCommands()
     {
+        ViewIdeaHistoryCommand = new RelayCommand(ShowIdeaHistory);
         GenerateIdeasCommand = new AsyncCommand(()=>RunManagedJobAsync("Idea Generation",GenerateIdeasAsync));
         GenerateSmartIdeasCommand = new AsyncCommand(()=>RunManagedJobAsync("Smart Ideas",GenerateTrendingIdeasAsync));
         CheckAllIdeasCommand = new RelayCommand(() =>
@@ -95,6 +98,64 @@ public sealed partial class MainViewModel
             Topic = SelectedIdea.Title;
             IdeaStatus = "Copied selected title into the Create tab.";
         });
+    }
+
+    // The automation queues are not a history database. Save their topics
+    // before rows can disappear, and before generating any new ideas.
+    private void RememberAutomationIdeas()
+    {
+        var history=new VideoIdeaHistory(AppPaths.DataDirectory);
+        history.RememberTitles(ShortQueue.Concat(LongFormQueue).Select(row=>row.Idea));
+        history.Save();
+    }
+
+    private bool PreserveAutomationHistory()
+    {
+        try { RememberAutomationIdeas(); return true; }
+        catch(Exception ex)
+        {
+            Log("Could not preserve idea history: "+ex.Message);
+            Status="Idea history could not be saved. Queue rows were preserved.";
+            return false;
+        }
+    }
+
+    private async Task PrepareIdeaGenerationAsync()
+    {
+        RememberAutomationIdeas();
+        await _settingsService.SaveAsync(Settings);
+    }
+
+    private void ShowIdeaHistory()
+    {
+        try
+        {
+            RememberAutomationIdeas();
+            var entries=new VideoIdeaHistory(AppPaths.DataDirectory).All;
+            var view=new System.Windows.Controls.DataGrid
+            {
+                ItemsSource=entries.Reverse().ToList(), AutoGenerateColumns=false,
+                IsReadOnly=true, CanUserAddRows=false, Margin=new System.Windows.Thickness(12),
+                EnableRowVirtualization=true
+            };
+            foreach(var (header,property,width) in new[]{("Niche / source","Niche",1.0),
+                ("Previous topic","Title",2.0),("Opening hook","Hook",2.0)})
+                view.Columns.Add(new System.Windows.Controls.DataGridTextColumn
+                {
+                    Header=header, Binding=new System.Windows.Data.Binding(property),
+                    Width=new System.Windows.Controls.DataGridLength(width,
+                        System.Windows.Controls.DataGridLengthUnitType.Star)
+                });
+            var window=new System.Windows.Window
+            {
+                Title=$"ZeroVideo - Shared Idea History ({entries.Count} topics)",
+                Content=view, Width=1050,Height=620, MinWidth=600,MinHeight=320,
+                WindowStartupLocation=System.Windows.WindowStartupLocation.CenterOwner,
+                Owner=System.Windows.Application.Current.MainWindow
+            };
+            window.ShowDialog();
+        }
+        catch(Exception ex) { Log("Idea history: "+ex.Message); IdeaStatus="History unavailable: "+ex.Message; }
     }
 
     private static readonly HttpClient TrendHttpClient = new()
@@ -192,32 +253,19 @@ public sealed partial class MainViewModel
             }
             IdeaStatus = $"Smart Ideas 2.0: researching {signals.Count} public " +
                 $"and {tikTokSignals.Count} TikTok signals...";
-            var prompt =
-                $"Act as a careful video researcher and creator for both short- and long-form video topics. Today's local date is " +
-                $"{DateTimeOffset.Now:yyyy-MM-dd}. My niche is: {niche}. " +
-                $"Generate exactly {IdeaCount} distinct original curiosity-driven video ideas with specific hooks. " +
-                "Use the dated public news/search signals and the fresh visible TikTok " +
-                "Creative Center hashtags below as evidence of topical interest. " +
-                "Account historical top-view videos may inform the user's preferred niche; " +
-                "they are NOT proof of current trending popularity. " +
-                "Prioritize verified and niche-relevant topics; clearly separate factual " +
-                "claims from speculation. Never invent facts, promise virality, or describe " +
-                "hashtag captures as audited growth rankings. " +
-                "Return ONLY one complete JSON object without markdown: " +
-                "{\"response_type\":\"zerovideo_ideas_v1\",\"niche\":\"" +
-                niche.Replace("\"", "'") +
-                "\",\"ideas\":[{\"title\":\"Specific curiosity-driven title\", \"hook\":\"Factual opening hook\"}]}. " +
-                "Every title and hook nonempty. Public dated signals:\n" +
+            await PrepareIdeaGenerationAsync();
+            var context =
+                $"Today's local date: {DateTimeOffset.Now:yyyy-MM-dd}. " +
+                "Use the dated public news/search signals and fresh visible TikTok Creative Center hashtags below as evidence of topical interest. " +
+                "Account historical top-view videos may inform the niche; they are NOT proof of current trending popularity. " +
+                "Prioritize verified, niche-relevant topics and distinguish facts from speculation. " +
+                "Do not describe hashtag captures as audited growth rankings. Public dated signals:\n" +
                 string.Join("\n", signals) +
                 "\nTikTok Creative Center visible hashtags, with capture dates:\n" +
                 string.Join("\n", tikTokSignals) +
                 "\nUser's historical top-viewed account topics (NOT current trends):\n" +
                 TikTokIdeaAccountEvidence();
-            var raw = await _chat.GenerateTextAsync(new ZeroVideo.App.Models.VideoProject
-            {
-                Title = "Smart ideas: " + niche,
-                Topic = niche
-            }, Settings, prompt, Log, _cts.Token);
+            var raw = await _chat.GenerateVideoIdeasAsync(niche,IdeaCount,Settings,Log,_cts.Token,context);
             PopulateGeneratedIdeas(raw, niche);
             IdeaStatus = $"Smart Ideas 2.0: {GeneratedIdeas.Count} ideas informed by " +
                 $"{signals.Count} recent public signals and {tikTokSignals.Count} " +
@@ -270,6 +318,7 @@ public sealed partial class MainViewModel
         try
         {
             IdeaStatus = "Generating ideas in ChatGPT...";
+            await PrepareIdeaGenerationAsync();
             var raw = await _chat.GenerateVideoIdeasAsync(IdeaNiche.Trim(), IdeaCount, Settings, Log, _cts.Token);
             PopulateGeneratedIdeas(raw, IdeaNiche.Trim());
             IdeaStatus = $"{GeneratedIdeas.Count} ideas ready. Check ideas and choose Short Form or Long Form.";
