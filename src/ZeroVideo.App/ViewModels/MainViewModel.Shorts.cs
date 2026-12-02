@@ -59,7 +59,7 @@ public sealed partial class MainViewModel
         AddShortRowCommand = new RelayCommand(() => ShortQueue.Add(new ShortQueueEntry()));
         RemoveShortRowCommand = new RelayCommand(() =>
         {
-            if (!ShortsRunning && ShortQueue.Count > 1) ShortQueue.RemoveAt(ShortQueue.Count - 1);
+            if (!ShortsRunning && ShortQueue.Count > 1 && PreserveAutomationHistory()) ShortQueue.RemoveAt(ShortQueue.Count - 1);
         });
         StartShortsCommand = new AsyncCommand(()=>RunManagedJobAsync("Automation Shorts",RunShortsQueueAsync), () => !ShortsRunning);
         ResumeShortsCommand = new AsyncCommand(()=>RunManagedJobAsync("Automation Shorts — Resume",RunShortsQueueAsync), () => !ShortsRunning);
@@ -90,6 +90,7 @@ public sealed partial class MainViewModel
                 System.Windows.MessageBoxButton.YesNo,
                 System.Windows.MessageBoxImage.Question)!=
                 System.Windows.MessageBoxResult.Yes)return;
+            if(!PreserveAutomationHistory())return;
             foreach(var row in selected)ShortQueue.Remove(row);
             if(ShortQueue.Count==0)ShortQueue.Add(new ShortQueueEntry());
             Raise(nameof(AllShortsChecked));
@@ -176,6 +177,7 @@ public sealed partial class MainViewModel
             Status="No unfinished Automation Shorts entries. Add another idea to start.";
             return;
         }
+        if(!PreserveAutomationHistory())return;
         ShortsRunning=true;
         _shortsTtsConfirmed=false;
         (StartShortsCommand as AsyncCommand)?.RaiseCanExecuteChanged();
