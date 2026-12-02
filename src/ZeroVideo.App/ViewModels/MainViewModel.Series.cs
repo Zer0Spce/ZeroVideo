@@ -79,22 +79,12 @@ public sealed partial class MainViewModel
         try
         {
             SeriesStatus=$"Planning {SeriesEpisodeCount} distinct episodes about {theme}...";
-            var prompt=$"Create a cohesive but NON-repetitive {SeriesEpisodeCount}-episode " +
-                $"video series suitable for either short or long form for the niche '{theme}'. Every episode must " +
-                "have a unique topic, factual research direction and compelling opening hook. " +
-                "Give the episodes a sensible progression from broad appeal to more specialized " +
-                "stories, but make each one stand alone. Do not manufacture true stories, " +
-                "accuse real people of crimes without evidence or guarantee viral reach. " +
-                $"Return EXACTLY {SeriesEpisodeCount} entries, in episode order. " +
-                "Start each video title with 'Episode 01: ', 'Episode 02: ', etc. " +
-                "Return ONLY one complete valid JSON object, no markdown, with this shape: " +
-                "{\"response_type\":\"zerovideo_ideas_v1\",\"niche\":\"series theme\"," +
-                "\"ideas\":[{\"title\":\"Episode 01: Specific title\"," +
-                "\"hook\":\"A specific accurate hook\"}]}. " +
-                "Every title and hook must be nonempty.";
-            var raw=await _chat.GenerateTextAsync(
-                new ZeroVideo.App.Models.VideoProject {Title="Series plan: "+theme,Topic=theme},
-                Settings,prompt,Log,_cts.Token);
+            await PrepareIdeaGenerationAsync();
+            var context="Plan a cohesive series of standalone episodes. Give the topics a sensible progression " +
+                "from broad appeal to specialized stories, but make each one stand alone. " +
+                "Do not number the titles; ZeroVideo will number them. If this is a retry, " +
+                "continue the series with distinct topics rather than starting it again.";
+            var raw=await _chat.GenerateVideoIdeasAsync(theme,SeriesEpisodeCount,Settings,Log,_cts.Token,context);
             using var doc=JsonDocument.Parse(raw);
             var root=doc.RootElement;
             if(root.GetProperty("response_type").GetString()!="zerovideo_ideas_v1")
