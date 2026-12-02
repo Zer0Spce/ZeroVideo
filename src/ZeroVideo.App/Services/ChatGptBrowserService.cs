@@ -352,8 +352,9 @@ copyrighted photograph.
 
         var requestId = "ZV_" + Guid.NewGuid().ToString("N");
         var markedPrompt = prompt + ChatGptResponseRecovery.BuildStrictJsonInstruction(requestId);
-        log?.Invoke("ChatGPT: waiting for the live composer...");
-        await ChatGptComposer.EnterPromptAsync(page, profile.ChatGpt.PromptInputs, markedPrompt, ct);
+        log?.Invoke("ChatGPT: waiting for the previous turn and live composer to become idle...");
+        await ChatGptComposer.WaitForTextIdleAsync(page,profile.ChatGpt.PromptInputs,
+            profile.ChatGpt.StopButtons,log,ct);
 
         // Record the assistant output BEFORE sending, so old chapter JSON
         // cannot be mistaken for the result of this request.
@@ -365,9 +366,18 @@ copyrighted photograph.
         // The latest ChatGPT UI sometimes has ZERO assistant-role/markdown
         // nodes. Its visible main text still contains the actual reply.
         var baselineMainText = await ReadMainConversationTextAsync(page);
+        // Snapshot the old response BEFORE entering the new draft. This also
+        // handles a composer that submits immediately during text entry.
+        await ChatGptComposer.EnterTextPromptAsync(page,profile.ChatGpt.PromptInputs,
+            profile.ChatGpt.StopButtons,markedPrompt,requestId,log,ct);
         await ChatGptComposer.SendTextAndConfirmAsync(page,profile.ChatGpt.PromptInputs,
-            profile.ChatGpt.SendButtons,requestId,log,ct);
-        log?.Invoke("ChatGPT: prompt sent; waiting for the finished response...");
+            profile.ChatGpt.SendButtons,requestId,log,ct,profile.ChatGpt.StopButtons,
+            async () => ChatGptResponseRecovery.FindJsonInCodeBlock(
+                await ReadLatestJsonCodeBlockAsync(page,requestId),requestId) is not null ||
+                ChatGptResponseRecovery.FindJsonForRequest(
+                    await ReadMainConversationTextAsync(page),requestId) is not null,
+            idleBeforePaste:true);
+        log?.Invoke("ChatGPT: submission handed off; waiting for the finished response...");
 
         var response = await WaitForCompletedResponseAsync(
             page,
