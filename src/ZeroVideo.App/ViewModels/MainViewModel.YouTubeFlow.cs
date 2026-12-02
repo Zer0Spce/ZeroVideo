@@ -239,6 +239,7 @@ public sealed partial class MainViewModel
             if (string.IsNullOrWhiteSpace(YouTubeFlowNiche))
                 throw new InvalidOperationException("Enter a niche before generating ideas.");
             YouTubeFlowStatus = "Generating YouTube Flow ideas with ChatGPT...";
+            await PrepareIdeaGenerationAsync();
             var response = await _chat.GenerateVideoIdeasAsync(
                 YouTubeFlowNiche.Trim(), YouTubeFlowIdeaCount, Settings, Log, _cts.Token);
             using var document = JsonDocument.Parse(response);
