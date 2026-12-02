@@ -48,6 +48,17 @@ public sealed class ZeroVideoSettings : INotifyPropertyChanged
 
     public string AutomationProfilePath { get; set; } = "";
     public bool KeepBrowserOpen { get; set; } = true;
+    private bool _allowRecycledIdeas;
+    public bool AllowRecycledIdeas
+    {
+        get => _allowRecycledIdeas;
+        set
+        {
+            if (_allowRecycledIdeas == value) return;
+            _allowRecycledIdeas = value;
+            Notify(nameof(AllowRecycledIdeas));
+        }
+    }
     // Defaults to the current known-good ChatGPT visual workflow.
     // "Local ComfyUI" and "Hybrid" opt in to a separate local backend.
     public string ImageGenerationEngine { get; set; } = "ChatGPT";
