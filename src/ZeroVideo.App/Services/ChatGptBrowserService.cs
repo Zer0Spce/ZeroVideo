@@ -287,28 +287,31 @@ copyrighted photograph.
         }
     }
 
-    public async Task<string> GenerateVideoIdeasAsync(string niche, int count, ZeroVideoSettings settings, Action<string>? log = null, CancellationToken ct = default)
+    public async Task<string> GenerateVideoIdeasAsync(string niche, int count, ZeroVideoSettings settings, Action<string>? log = null, CancellationToken ct = default, string? additionalContext = null)
     {
         var history = new VideoIdeaHistory(AppPaths.DataDirectory);
+        var recycle = settings.AllowRecycledIdeas;
         var accepted = new List<VideoIdeaHistory.Entry>();
         var project = new VideoProject { Title = $"Ideas: {niche}", Topic = niche };
         for (var attempt = 0; attempt < 4 && accepted.Count < count; attempt++)
         {
             ct.ThrowIfCancellationRequested();
             var remaining = count - accepted.Count;
-            var previous = history.ForNiche(niche);
-            var prompt = $"Generate exactly {remaining} NEW distinct, factual and compelling video ideas for the niche: {niche}. " +
+            var previous = recycle ? Array.Empty<VideoIdeaHistory.Entry>() : history.ForNiche(niche);
+            var prompt = $"Generate exactly {remaining} distinct, factual and compelling video ideas for the niche: {niche}. " +
                 "Use curiosity-driven YouTube/TikTok titles and specific opening hooks that deliver on the title. " +
                 "Explore lesser-known documented examples, different entities, events, countries, eras and specific incidents. " +
-                "Do not recycle the same incident, episode, controversy or premise with a changed title or hook. " +
                 "Only choose topics you can support factually; do not invent facts, bans, censorship or guarantees of views. " +
-                "Use the following previous ideas only as an EXCLUSION LIST, not as inspiration to rephrase. " +
+                (recycle ? "Previously generated topics may be revisited, but every idea in this batch must have a distinct subject. " :
+                "Do not recycle the same incident, episode, controversy or premise with a changed title or hook. ") +
+                "Use the following ideas only as an EXCLUSION LIST, not as inspiration to rephrase. " +
                 "Do not repeat their underlying subjects. If researching cartoons, distinguish actual bans from edits, withdrawals and rumors.\n" +
-                JsonSerializer.Serialize(previous.Select(x => new { x.Title, x.Hook })) +
+                JsonSerializer.Serialize(previous.Concat(accepted).Distinct().Select(x => new { x.Title, x.Hook })) +
+                "\n" + (additionalContext ?? "") +
                 "\nReturn ONLY one valid JSON object inside a fenced json code block, with no other commentary. " +
                 "Required schema: {\"response_type\":\"zerovideo_ideas_v1\",\"niche\":\"the requested niche\",\"ideas\":[{\"title\":\"Specific video title\",\"hook\":\"Compelling opening hook\"}]}. " +
                 $"The ideas array must contain exactly {remaining} entries. Every title and hook must be nonempty.";
-            log?.Invoke($"Fresh ideas: attempt {attempt + 1}, excluding {previous.Count} previously generated topics.");
+            log?.Invoke($"Ideas: attempt {attempt + 1}, recycling {(recycle ? "allowed" : "disabled")}, excluding {previous.Count} historical and {accepted.Count} accepted batch topics.");
             var raw = await GenerateTextAsync(project, settings, prompt, log, ct);
             using var doc = JsonDocument.Parse(raw);
             var root = doc.RootElement;
@@ -325,14 +328,14 @@ copyrighted photograph.
                 var hook = h.GetString()?.Trim() ?? "";
                 if (title.Length == 0 || hook.Length == 0) continue;
                 var entry = new VideoIdeaHistory.Entry(niche, title, hook);
-                if (history.Contains(entry)) { log?.Invoke("Rejected repeated topic: " + title); continue; }
+                if (!history.CanAccept(entry,recycle,accepted)) { log?.Invoke("Rejected repeated topic: " + title); continue; }
                 history.Add(entry);
                 accepted.Add(entry);
             }
             history.Save();
         }
         if (accepted.Count == 0)
-            throw new InvalidDataException("No fresh factual topics were returned after four attempts. Try a narrower or different niche.");
+            throw new InvalidDataException("No eligible distinct factual topics were returned after four attempts. Try a narrower or different niche, or explicitly enable recycling.");
         if (accepted.Count < count)
             log?.Invoke($"Only {accepted.Count}/{count} distinct ideas passed the history filter; no duplicates were added.");
         return JsonSerializer.Serialize(new { response_type = "zerovideo_ideas_v1", niche,
