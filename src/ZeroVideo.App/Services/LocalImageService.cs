@@ -39,6 +39,28 @@ public sealed class LocalImageService
     // Optional FLUX.1-schnell GGUF Q4_K_S (~6.78 GB) for 8 GB GPUs.
     // All four assets have SHA-256 verified by Hugging Face LFS metadata.
     // FLUX.1-schnell is Apache-2.0; FLUX.1-dev is deliberately excluded.
+    public const string QwenTurboChoice = "Qwen-Image 2.1 Turbo Q4 (Research)";
+    private const string QwenRelease = "master-1169-8bd8e0c";
+    private const string QwenModelFile = "Qwen-Image-2.1-Turbo-AD-Q4_K.gguf";
+    private const string QwenEncoderFile = "Qwen3VL-8B-Instruct-Q4_K_M.gguf";
+    private const string QwenVaeFile = "qwen_image_2.1_vae_bf16.safetensors";
+    private const string QwenSigmas = "1.0,0.978453,0.95418,0.926626,0.89508,0.845148,0.704534,0.414568,0.0";
+    private static string QwenRoot => Path.Combine(Root,"QwenImage21Turbo");
+    private static string QwenRuntime => Path.Combine(QwenRoot,"runtime-"+QwenRelease);
+    public static string QwenModelPath => Path.Combine(QwenRoot,QwenModelFile);
+    private static string QwenEncoderPath => Path.Combine(QwenRoot,QwenEncoderFile);
+    private static string QwenVaePath => Path.Combine(QwenRoot,QwenVaeFile);
+    private static string? QwenCli => Directory.Exists(QwenRuntime)?
+        Directory.EnumerateFiles(QwenRuntime,"sd-cli.exe",SearchOption.AllDirectories).FirstOrDefault():null;
+    private static bool QwenAssetExists(string path,long minimum) =>
+        File.Exists(path) && new FileInfo(path).Length>=minimum;
+    public bool HasQwenTurbo => QwenCli is not null &&
+        File.Exists(Path.Combine(QwenRuntime,".verified")) &&
+        QwenAssetExists(QwenModelPath,4_000_000_000L) &&
+        QwenAssetExists(QwenEncoderPath,5_000_000_000L) &&
+        QwenAssetExists(QwenVaePath,600_000_000L) &&
+        File.Exists(Path.Combine(QwenRoot,"LICENSE.txt"));
+
     public const string FluxGgufFileName="flux1-schnell-Q4_K_S.gguf";
     private const string FluxGgufUrl=
         "https://huggingface.co/city96/FLUX.1-schnell-gguf/resolve/main/"+FluxGgufFileName;
@@ -452,6 +474,151 @@ public sealed class LocalImageService
         log?.Invoke("PuLID face identity nodes and model files are present. " +
             "FLUX.1-schnell Q4 compatibility and 8 GB GPU memory are experimental; " +
             "actual identity synthesis is not guaranteed.");
+    }
+
+    // Qwen uses its own pinned CUDA runtime. No ComfyUI or FLUX dependencies
+    // are updated, overwritten or removed by this optional installer.
+    public async Task InstallQwenTurboAsync(Action<string>? log,CancellationToken ct)
+    {
+        if(!OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException("Qwen Turbo installer requires Windows x64 NVIDIA.");
+        Directory.CreateDirectory(QwenRoot);
+        if(!HasQwenTurbo && new DriveInfo(Path.GetPathRoot(QwenRoot)!).AvailableFreeSpace <
+            15L*1024*1024*1024)
+            throw new IOException("Allow 15 GB free disk space for Qwen Turbo and its isolated CUDA runtime.");
+        if(QwenCli is null || !File.Exists(Path.Combine(QwenRuntime,".verified")))
+        {
+            var stage=QwenRuntime+".installing";
+            if(Directory.Exists(stage))Directory.Delete(stage,true);
+            Directory.CreateDirectory(stage);
+            try
+            {
+                // Verify the official release asset digests before extracting code.
+                using var response=await Http.GetAsync(
+                    "https://api.github.com/repos/leejet/stable-diffusion.cpp/releases/tags/"+QwenRelease,ct);
+                response.EnsureSuccessStatusCode();
+                using var release=JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+                foreach(var name in new[]{"sd-master-8bd8e0c-bin-win-cuda12-x64.zip",
+                    "cudart-sd-bin-win-cu12-x64.zip"})
+                {
+                    var asset=release.RootElement.GetProperty("assets").EnumerateArray()
+                        .FirstOrDefault(a=>a.GetProperty("name").GetString()==name);
+                    if(asset.ValueKind!=JsonValueKind.Object ||
+                       !asset.TryGetProperty("digest",out var d) ||
+                       d.GetString() is not string digest ||
+                       !digest.StartsWith("sha256:",StringComparison.OrdinalIgnoreCase) ||
+                       digest.Length!=71)
+                        throw new LocalImageSetupException("Official SHA-256 is unavailable for "+name+". Installation stopped.");
+                    var zip=Path.Combine(QwenRoot,name);
+                    log?.Invoke("Downloading isolated Qwen CUDA runtime: "+name);
+                    await EnsureVerifiedModelAsync(
+                        "https://github.com/leejet/stable-diffusion.cpp/releases/download/"+QwenRelease+"/"+name,
+                        zip,digest[7..],log,ct);
+                    // .NET ZipFile rejects paths outside the destination.
+                    ZipFile.ExtractToDirectory(zip,stage,overwriteFiles:true);
+                    ct.ThrowIfCancellationRequested();
+                }
+                var cli=Directory.EnumerateFiles(stage,"sd-cli.exe",SearchOption.AllDirectories)
+                    .FirstOrDefault()??throw new IOException("Qwen CUDA archive did not contain sd-cli.exe.");
+                var cliDir=Path.GetDirectoryName(cli)!;
+                foreach(var dll in Directory.EnumerateFiles(stage,"*.dll",SearchOption.AllDirectories).ToArray())
+                {
+                    var target=Path.Combine(cliDir,Path.GetFileName(dll));
+                    if(!File.Exists(target))File.Copy(dll,target);
+                }
+                var help=await RunToolAsync(cli,new[]{"--help"},cliDir,ct);
+                if(!help.Contains("--sigmas",StringComparison.Ordinal) ||
+                   !help.Contains("--llm",StringComparison.Ordinal))
+                    throw new LocalImageSetupException("Qwen runtime lacks required Turbo sampling options.");
+                await File.WriteAllTextAsync(Path.Combine(stage,".verified"),QwenRelease,ct);
+                if(Directory.Exists(QwenRuntime))Directory.Delete(QwenRuntime,true);
+                Directory.Move(stage,QwenRuntime);
+                foreach(var name in new[]{"sd-master-8bd8e0c-bin-win-cuda12-x64.zip",
+                    "cudart-sd-bin-win-cu12-x64.zip"})
+                    File.Delete(Path.Combine(QwenRoot,name));
+            }
+            finally { if(Directory.Exists(stage))Directory.Delete(stage,true); }
+        }
+        log?.Invoke("Downloading Qwen-Image 2.1 Turbo Q4, encoder and VAE (~9.9 GB; SHA-256 verified).");
+        await EnsureVerifiedModelAsync(
+            "https://huggingface.co/AtomicChat/Qwen-Image-2.1-Turbo-GGUF/resolve/e059153/"+QwenModelFile,
+            QwenModelPath,"4bb73c53cbe284bbd6d69b9fdc59539c531f0389dd2aa567663d777f8130bc59",log,ct);
+        await EnsureVerifiedModelAsync(
+            "https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct-GGUF/resolve/00e7d63/"+QwenEncoderFile,
+            QwenEncoderPath,"67d1659bfe71b89d50b45a4ad1a9e5b997e5bb16ce5da66a6a6167abd569e9e2",log,ct);
+        await EnsureVerifiedModelAsync(
+            "https://huggingface.co/Comfy-Org/Qwen-Image-2.1/resolve/8150226/vae/"+QwenVaeFile,
+            QwenVaePath,"bb21f7473051e1ac368515dd3f2e15cd44d7a11748ee8823e1ddca3e4876b7c9",log,ct);
+        await DownloadAsync("https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo/resolve/main/LICENSE",
+            Path.Combine(QwenRoot,"LICENSE.txt"),null,log,ct);
+        await File.WriteAllTextAsync(Path.Combine(QwenRoot,"Notice.txt"),
+            "Qwen is licensed under the Qwen RESEARCH LICENSE AGREEMENT, Copyright (c) 2026 Hangzhou Tongyi Laboratory Technology Co., Ltd. See LICENSE.txt. Noncommercial research/evaluation unless separately licensed.",ct);
+        log?.Invoke("Qwen Turbo research model installed. FLUX and ComfyUI are unchanged.");
+    }
+
+    public async Task EnsureQwenReadyAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if(!HasQwenTurbo)
+            throw new LocalImageSetupException("Qwen Turbo is not installed. Open Local Images and click Install Qwen-Image 2.1 Turbo.");
+        var cli=QwenCli!;
+        await RunToolAsync(cli,new[]{"--help"},Path.GetDirectoryName(cli)!,ct);
+    }
+
+    private async Task GenerateQwenAsync(string prompt,long seed,bool portrait,
+        string destination,ZeroVideoSettings settings,Action<string>? log,CancellationToken ct)
+    {
+        if(!HasQwenTurbo)
+            throw new LocalImageSetupException("Qwen Turbo is not installed. Use its one-click installer in Local Images.");
+        var cli=QwenCli!;
+        // Release only an idle engine owned by ZeroVideo to make room on 6 GB GPUs.
+        if(_activePromptId is not null)
+            throw new LocalImageSetupException("Wait for the active ComfyUI image to finish before switching models.");
+        if(_serverProcess is { HasExited:false } owned)
+        {
+            owned.Kill(entireProcessTree:true);
+            await owned.WaitForExitAsync(ct);
+            _serverProcess=null;
+        }
+        if(await IsOnlineAsync(ct))
+            log?.Invoke("An external ComfyUI is running. Close it if Qwen runs out of GPU memory; ZeroVideo will not stop it.");
+        var working=LocalImageResolutionService.ResolveOutput(portrait,LocalImageResolutionService.Fast);
+        var output=LocalImageResolutionService.ResolveOutput(portrait,settings.LocalImageResolutionPreset);
+        if(output!=working && (string.IsNullOrWhiteSpace(settings.FfmpegPath)||!File.Exists(settings.FfmpegPath)))
+            throw new LocalImageSetupException("Qwen's 6 GB profile needs FFmpeg for larger output sizes; select Fast or configure FFmpeg.");
+        var folder=Path.GetDirectoryName(Path.GetFullPath(destination))!;
+        Directory.CreateDirectory(folder);
+        var temporary=Path.Combine(folder,".qwen-"+Guid.NewGuid().ToString("N")+".png");
+        var scaled=temporary+".scaled.png";
+        try
+        {
+            log?.Invoke("Qwen Turbo Q4: 8-step fixed schedule, 6 GB GPU profile, CPU text encoder/VAE, "+working+".");
+            var args=new[]{"--diffusion-model",QwenModelPath,"--llm",QwenEncoderPath,
+                "--vae",QwenVaePath,"-p",prompt,"--steps","8","--cfg-scale","1.0",
+                "--sampling-method","euler","--sigmas",QwenSigmas,
+                "-W",working.Width.ToString(),"-H",working.Height.ToString(),
+                "-s",((seed & 0x7fffffffL)==0?1:seed & 0x7fffffffL).ToString(),
+                "--backend","diffusion=cuda0,te=cpu,vae=cpu",
+                "--offload-to-cpu","--auto-fit","--max-vram","cuda0=5",
+                "--diffusion-fa","--vae-tiling","-o",temporary};
+            await RunToolAsync(cli,args,Path.GetDirectoryName(cli)!,ct);
+            await VerifyPngDimensionsAsync(temporary,working,ct);
+            if(output!=working)
+            {
+                await RunToolAsync(settings.FfmpegPath,new[]{"-y","-nostdin","-hide_banner","-loglevel","error",
+                    "-i",temporary,"-frames:v","1","-vf",$"scale={output.Width}:{output.Height}:flags=lanczos,setsar=1",
+                    "-pix_fmt","rgb24","-f","image2","-update","1",scaled},folder,ct);
+                await VerifyPngDimensionsAsync(scaled,output,ct);
+                File.Move(scaled,destination,true);
+            }
+            else File.Move(temporary,destination,true);
+            log?.Invoke("Qwen local image saved at "+output+": "+destination);
+        }
+        finally
+        {
+            if(File.Exists(temporary))File.Delete(temporary);
+            if(File.Exists(scaled))File.Delete(scaled);
+        }
     }
 
     public async Task InstallFluxSchnellAsync(Action<string>? log,CancellationToken ct)
@@ -1198,11 +1365,17 @@ public sealed class LocalImageService
         string? characterDescription=null,RealPersonIdentity? realPersonIdentity=null,
         double realPersonIdentityStrength=0.75)
     {
-        if(!await IsOnlineAsync(ct))
-            await StartAsync(log,ct);
         var checkpoint=string.IsNullOrWhiteSpace(settings.LocalImageCheckpointFile)?
             SdxlFileName:Path.GetFileName(settings.LocalImageCheckpointFile);
         var isFlux=checkpoint==FluxGgufFileName;
+        var isQwen=checkpoint==QwenTurboChoice;
+        if(isQwen)
+        {
+            if(!HasQwenTurbo)
+                throw new LocalImageSetupException("Install Qwen-Image 2.1 Turbo from Local Images first.");
+        }
+        else if(!await IsOnlineAsync(ct))
+            await StartAsync(log,ct);
         if(realPersonIdentity is not null && !isFlux)
             throw new LocalImageSetupException(
                 "Real Person Identity Lock requires a compatible FLUX local image " +
@@ -1217,7 +1390,7 @@ public sealed class LocalImageService
             // once before building/submitting an invalid FLUX workflow.
             await EnsureFluxLoaderReadyAsync(log,ct);
         }
-        else if(checkpoint != SdxlFileName &&
+        else if(!isQwen && checkpoint != SdxlFileName &&
            !File.Exists(Path.Combine(PortableRoot,"ComfyUI","models","checkpoints",checkpoint)))
             throw new FileNotFoundException("Local checkpoint is not installed: "+checkpoint);
         if(checkpoint==SdxlFileName && !HasCheckpoint)
@@ -1231,7 +1404,7 @@ public sealed class LocalImageService
         // PNG via CPU FFmpeg; never claim that scaling adds native detail.
         var resolution=LocalImageResolutionService.Resolve(portrait,
             settings.LocalImageResolutionPreset,
-            settings.LocalImageResolutionMode);
+            isQwen?LocalImageResolutionService.Upscale:settings.LocalImageResolutionMode);
         var width=resolution.Working.Width;
         var height=resolution.Working.Height;
         if (resolution.CpuUpscale &&
@@ -1301,6 +1474,13 @@ public sealed class LocalImageService
            style=="Editorial Cartoon Explainer")
             negative+=", photorealistic, empty still life, subject missing, " +
                 "stock photo, 3D, plastic faces";
+        if(isQwen)
+        {
+            if(!string.IsNullOrWhiteSpace(characterReferenceImage))
+                log?.Invoke("Qwen research mode uses text character descriptions only; image-reference editing is not enabled.");
+            await GenerateQwenAsync(positive,seed,portrait,destination,settings,log,ct);
+            return;
+        }
         static object Ref(string id,int n)=>new object[]{id,n};
         var graph=new Dictionary<string,object>();
         object latent=Ref("5",0);
