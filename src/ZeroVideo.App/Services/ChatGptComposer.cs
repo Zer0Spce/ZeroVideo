@@ -164,10 +164,108 @@ IMPORTANT IMAGE ROUTING NOTE:
         await page.Keyboard.PressAsync("Enter");
     }
 
-    private static bool IsImageGenerationPrompt(string text)
+    // Text requests carry a unique ID in the prompt. A successful DOM click is
+    // not proof of submission: React can replace the button or ignore a click
+    // while the previous chapter is still finishing. Confirm the new user turn
+    // before starting the response timer; never blindly resend a cleared draft.
+    public static async Task SendTextAndConfirmAsync(
+        IPage page,IEnumerable<string> promptSelectors,IEnumerable<string> sendSelectors,
+        string requestId,Action<string>? log,CancellationToken ct)
+    {
+        var inputs=promptSelectors.Where(x=>!string.IsNullOrWhiteSpace(x)).Distinct().ToArray();
+        var buttons=new[]{"button[data-testid='send-button']"}
+            .Concat(sendSelectors).Where(x=>!string.IsNullOrWhiteSpace(x)).Distinct().ToArray();
+        var until=DateTime.UtcNow.AddMinutes(2);
+        var nextAttempt=DateTime.MinValue;
+        var attempts=0;
+        Exception? lastError=null;
+        while(DateTime.UtcNow<until)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                var state=await page.EvaluateAsync<int>("""
+                    ({inputs,id}) => {
+                      const visible = e => {
+                        const r=e.getBoundingClientRect(), s=getComputedStyle(e);
+                        return r.width>0 && r.height>0 && s.visibility!=='hidden' && s.display!=='none';
+                      };
+                      const value=e=>('value' in e ? e.value : e.innerText || e.textContent || '');
+                      const matches=(selectors)=>selectors.flatMap(s=>{
+                        try{return Array.from(document.querySelectorAll(s));}catch{return [];}
+                      });
+                      const composers=matches(inputs).filter(e=>visible(e) &&
+                        (e.isContentEditable || e instanceof HTMLTextAreaElement || e instanceof HTMLInputElement));
+                      const draft=composers.some(e=>value(e).includes(id));
+                      const user=Array.from(document.querySelectorAll("[data-message-author-role='user'],[data-testid='user-message']"))
+                        .some(e=>visible(e) && (e.textContent||'').includes(id) &&
+                          !composers.some(c=>e.contains(c)));
+                      const busy=matches(["[data-testid='stop-button']","button[aria-label='Stop generating' i]",
+                        "button[aria-label='Stop response' i]"]).some(visible);
+                      const main=document.querySelector('main');
+                      const committed=!!main && !draft && (main.innerText||'').includes(id);
+                      return (draft?1:0)|(user?2:0)|(busy?4:0)|(composers.length?8:0)|(committed?16:0);
+                    }
+                    """,new{inputs,id=requestId});
+                var draft=(state&1)!=0;
+                var busy=(state&4)!=0;
+                if((state&2)!=0 || (!draft && (state&16)!=0) ||
+                    (attempts>0 && !draft && busy && (state&8)!=0))
+                {
+                    log?.Invoke("ChatGPT: new text request submission confirmed.");
+                    return;
+                }
+
+                // Only act on THIS request's still-present draft, and never
+                // click Stop or queue another request while generation is active.
+                if(draft && !busy && attempts<5 && DateTime.UtcNow>=nextAttempt)
+                {
+                    bool clicked=false;
+                    foreach(var selector in buttons)
+                    {
+                        var loc=page.Locator(selector);
+                        for(var i=0;i<await loc.CountAsync();i++)
+                        {
+                            var button=loc.Nth(i);
+                            if(!await button.IsVisibleAsync() || !await button.IsEnabledAsync())continue;
+                            if(string.Equals(await button.GetAttributeAsync("aria-disabled"),"true",StringComparison.OrdinalIgnoreCase))continue;
+                            // Avoid generic profile matches such as a stop/voice control.
+                            var testId=await button.GetAttributeAsync("data-testid")??"";
+                            var label=await button.GetAttributeAsync("aria-label")??"";
+                            if(!testId.Equals("send-button",StringComparison.OrdinalIgnoreCase) &&
+                                !label.Contains("Send",StringComparison.OrdinalIgnoreCase))continue;
+                            // Playwright dispatches trusted pointer events; DOM .click()
+                            // is insufficient for some composer re-renders.
+                            attempts++;
+                            nextAttempt=DateTime.UtcNow.AddSeconds(4);
+                            await button.ClickAsync(new(){Timeout=2000});
+                            clicked=true;
+                            break;
+                        }
+                        if(clicked)break;
+                    }
+                    if(clicked)
+                        log?.Invoke($"ChatGPT: clicked Send (attempt {attempts}); verifying the new user turn.");
+                }
+            }
+            catch(Exception ex) when(ex is not OperationCanceledException)
+            { lastError=ex; }
+            await Task.Delay(300,ct);
+        }
+        ct.ThrowIfCancellationRequested();
+        throw new TimeoutException("ChatGPT did not confirm that the current text draft was sent. "+
+            "Check the visible composer and resume the unfinished script. ZeroVideo did not re-paste the request or resend a cleared draft."+
+            (lastError is null?"":" Last error: "+lastError.Message));
+    }
+
+    public static bool IsImageGenerationPrompt(string text)
         => text.Contains("still image for this exact video scene", StringComparison.OrdinalIgnoreCase)
-           || (text.StartsWith("Create ONE original", StringComparison.OrdinalIgnoreCase)
-               && text.Contains("image", StringComparison.OrdinalIgnoreCase));
+           || ((text.StartsWith("Create ONE original", StringComparison.OrdinalIgnoreCase) ||
+                text.StartsWith("Create exactly ONE original", StringComparison.OrdinalIgnoreCase) ||
+                text.StartsWith("Create exactly ONE finished", StringComparison.OrdinalIgnoreCase)) &&
+               (text.Contains("image", StringComparison.OrdinalIgnoreCase) ||
+                text.Contains("illustration", StringComparison.OrdinalIgnoreCase) ||
+                text.Contains("thumbnail", StringComparison.OrdinalIgnoreCase)));
 
     private static async Task AttachBlankRoutingCanvasAsync(IPage page, string aspectRatio, CancellationToken ct)
     {
