@@ -33,6 +33,8 @@ try
     VerifyYouTubeTopicRelevance();
     VerifyFreshIdeaHistory();
     VerifyQwenTurboProfile();
+    VerifyFluxScenePrompts();
+    await VerifyTextSendConfirmationAsync();
     await VerifyPixabayNarrationTopicFiltering();
     VerifyRightsReviewedScreencapImport();
     await VerifyChatGptArtworkMixedIntoChronologicalScenes();
@@ -46,6 +48,92 @@ try
 finally
 {
     try { Directory.Delete(baseDir, true); } catch { }
+}
+
+void VerifyFluxScenePrompts()
+{
+    var prompt=LocalImageService.BuildFluxScenePrompt(
+        "Earlier Marge, Bart and Lisa attended a celebration.",
+        "Medium shot of two characters, Homer and Mona, sitting apart in a living room.",
+        "Homer and Mona in living room","Cartoon explainer",false);
+    Check(prompt.StartsWith("Medium shot of two characters, Homer and Mona"),
+        "Exact visual plan must lead the FLUX prompt.");
+    Check(!prompt.Contains("Marge")&&!prompt.Contains("Bart")&&!prompt.Contains("Lisa"),
+        "Off-screen narration-only characters must not leak into a scene.");
+    Check(prompt.Contains("each once")&&prompt.Contains("aligned visible eyes")&&
+        prompt.Contains("correctly connected shoulders"),
+        "FLUX must include positive anatomy and character-separation guidance.");
+    var prop=LocalImageService.BuildFluxScenePrompt(
+        "The family discussed the report.",
+        "Object-only close-up of a folded newspaper on a desk, no people.",
+        "newspaper on desk","Editorial Cartoon Explainer",false,"Homer: yellow skin");
+    Check(!prop.Contains("Homer")&&!prop.Contains("aligned visible eyes")&&!prop.Contains("connected shoulders"),
+        "Object-only frames must not introduce a character or human anatomy cue.");
+    var close=LocalImageService.BuildFluxScenePrompt("She cried.",
+        "Facial close-up of a woman with a tearful expression.","woman face","Cartoon explainer",true);
+    Check(close.Contains("Vertical 9:16")&&!close.Contains("connected shoulders"),
+        "Face close-up must not force limbs into the frame.");
+    var hand=LocalImageService.BuildFluxScenePrompt("He opened the newspaper.",
+        "A man holding a folded newspaper in his hands.","man holding newspaper","Cartoon explainer",false);
+    Check(hand.Contains("style-appropriate finger count")&&hand.Contains("connected to wrists"),
+        "Hand interaction gets specific guidance without forcing five fingers on cartoons.");
+    Console.WriteLine("PASS: FLUX scene-focused prompts and conditional anatomy");
+}
+
+async Task VerifyTextSendConfirmationAsync()
+{
+    // Run against a local HTML fixture; no ChatGPT account/network required.
+    using var playwright=await Microsoft.Playwright.Playwright.CreateAsync();
+    await using var browser=await playwright.Chromium.LaunchAsync(new(){Channel="msedge",Headless=true});
+    var page=await browser.NewPageAsync();
+    await page.SetContentAsync("""
+        <main><section id="conversation"></section></main>
+        <textarea id="prompt-textarea"></textarea>
+        <button data-testid="send-button" aria-label="Send">Send</button>
+        <script>
+        window.clicks=0;window.sent=0;
+        const input=document.querySelector('textarea');
+        const button=document.querySelector('button');
+        button.addEventListener('click',e=>{
+          if(!e.isTrusted)return;
+          window.clicks++;
+          // Simulate the first click being ignored while the UI re-renders.
+          if(window.clicks===1)return;
+          const draft=input.value;
+          if(!draft)return;
+          const user=document.createElement('div');
+          user.setAttribute('data-message-author-role','user');
+          user.textContent=draft;
+          document.querySelector('#conversation').append(user);
+          input.value='';
+          window.sent++;
+        });
+        </script>
+        """);
+    var inputs=new[]{"#prompt-textarea"};
+    var send=new[]{"[data-testid='send-button']"};
+    await page.Locator("#prompt-textarea").FillAsync("Chapter one ZV_TEST_FIRST");
+    await ChatGptComposer.SendTextAndConfirmAsync(page,inputs,send,"ZV_TEST_FIRST",null,CancellationToken.None);
+    Check(await page.EvaluateAsync<int>("window.clicks")==2 &&
+        await page.EvaluateAsync<int>("window.sent")==1,
+        "Ignored first click must be retried, but accepted prompt submitted only once.");
+    await page.Locator("#prompt-textarea").FillAsync("Chapter two ZV_TEST_SECOND");
+    await page.EvaluateAsync("""
+        () => {
+          const stop=document.createElement('button');
+          stop.setAttribute('data-testid','stop-button');
+          stop.textContent='Stop';
+          document.body.append(stop);
+          setTimeout(()=>stop.remove(),1000);
+        }
+        """);
+    await ChatGptComposer.SendTextAndConfirmAsync(page,inputs,send,"ZV_TEST_SECOND",null,CancellationToken.None);
+    Check(await page.EvaluateAsync<int>("window.sent")==2,
+        "Second chapter must be automatically sent after the previous response is idle.");
+    await ChatGptComposer.SendTextAndConfirmAsync(page,inputs,send,"ZV_TEST_SECOND",null,CancellationToken.None);
+    Check(await page.EvaluateAsync<int>("window.sent")==2,
+        "Already confirmed request must never be sent again.");
+    Console.WriteLine("PASS: two consecutive verified text sends, swallowed click retry and no duplicates");
 }
 
 void VerifyQwenTurboProfile()
