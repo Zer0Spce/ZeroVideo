@@ -71,6 +71,11 @@ void VerifyQwenTurboProfile()
     Check(Value("-W")=="1024" && Value("-H")=="576" && Value("-p")==prompt &&
         Value("-o")=="test.png" && Value("-s")=="123",
         "Landscape Qwen CLI preserves prompt, seed, output and safe working resolution.");
+    Check(Value("--auto-fit")=="on" &&
+        args[Array.IndexOf(args,"--auto-fit")+2]=="--max-vram",
+        "Qwen CLI auto-fit requires an explicit on/off value, not the following option.");
+    Check(Value("--flash-attn")=="off,diffusion=on" && !args.Contains("--diffusion-fa"),
+        "Use pinned engine's supported equivalent flash-attention syntax.");
     Check(args.Contains("--offload-to-cpu") && Value("--max-vram")=="cuda0=5" &&
         Value("--backend")=="diffusion=cuda0,te=cpu,vae=cpu",
         "Qwen defaults to the conservative 6 GB profile.");
