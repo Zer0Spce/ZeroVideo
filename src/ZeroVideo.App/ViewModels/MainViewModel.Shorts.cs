@@ -177,7 +177,8 @@ public sealed partial class MainViewModel
             Status="No unfinished Automation Shorts entries. Add another idea to start.";
             return;
         }
-        if(!PreserveAutomationHistory())return;
+        // History is for idea generation; never block recovery of explicit jobs.
+        PreserveAutomationHistory();
         ShortsRunning=true;
         _shortsTtsConfirmed=false;
         (StartShortsCommand as AsyncCommand)?.RaiseCanExecuteChanged();
