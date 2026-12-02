@@ -122,6 +122,27 @@ public sealed class VideoIdeaHistory
     public bool CanAccept(Entry candidate, bool allowRecycled, IEnumerable<Entry> batch) =>
         !batch.Any(e=>IsDuplicate(e,candidate)) && (allowRecycled || !Contains(candidate));
 
+    public void ImportSavedProjects(string projectsRoot)
+    {
+        if(string.IsNullOrWhiteSpace(projectsRoot)||!Directory.Exists(projectsRoot))return;
+        // ProjectStore creates one directory per project. Avoid crawling media
+        // folders or unrelated directories outside the configured project root.
+        foreach(var directory in Directory.EnumerateDirectories(projectsRoot))
+        {
+            try
+            {
+                if((File.GetAttributes(directory)&FileAttributes.ReparsePoint)!=0)continue;
+                var path=Path.Combine(directory,"project.json");
+                if(!File.Exists(path)||new FileInfo(path).Length>32_000_000)continue;
+                using var doc=JsonDocument.Parse(File.ReadAllText(path));
+                var title=Read(doc.RootElement,"Topic");
+                if(title.Length==0)title=Read(doc.RootElement,"Title");
+                if(title.Length>0)Add(new("",title,""));
+            }
+            catch(Exception ex) when(ex is JsonException or IOException or UnauthorizedAccessException) { }
+        }
+    }
+
     public void RememberTitles(IEnumerable<string> titles)
     {
         foreach(var title in titles.Select(t=>t.Trim()).Where(t=>t.Length>0))
