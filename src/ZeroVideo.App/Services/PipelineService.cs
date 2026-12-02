@@ -412,7 +412,10 @@ public sealed class PipelineService(ChatGptBrowserService chat, ClipchampTtsServ
         {
             ct.ThrowIfCancellationRequested();
             using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            attemptCts.CancelAfter(TimeSpan.FromMinutes(3));
+            var qwenLocal=settings.LocalImageCheckpointFile==LocalImageService.QwenTurboChoice &&
+                settings.ImageGenerationEngine is ("Local ComfyUI" or "Hybrid");
+            var attemptMinutes=qwenLocal?15:3;
+            attemptCts.CancelAfter(TimeSpan.FromMinutes(attemptMinutes));
 
             try
             {
@@ -454,7 +457,7 @@ public sealed class PipelineService(ChatGptBrowserService chat, ClipchampTtsServ
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested && attemptCts.IsCancellationRequested)
             {
-                log?.Invoke($"Scene {chapter.Number}.{scene.Number}: ChatGPT image attempt {attempt}/{maxAttempts} timed out after 3 minutes.");
+                log?.Invoke($"Scene {chapter.Number}.{scene.Number}: image attempt {attempt}/{maxAttempts} timed out after {attemptMinutes} minutes.");
                 await store.SaveAsync(project, settings.ProjectsRoot);
                 if (attempt >= maxAttempts) return false;
                 await Task.Delay(TimeSpan.FromSeconds(4 * attempt), ct);
