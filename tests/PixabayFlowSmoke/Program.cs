@@ -133,7 +133,77 @@ async Task VerifyTextSendConfirmationAsync()
     await ChatGptComposer.SendTextAndConfirmAsync(page,inputs,send,"ZV_TEST_SECOND",null,CancellationToken.None);
     Check(await page.EvaluateAsync<int>("window.sent")==2,
         "Already confirmed request must never be sent again.");
-    Console.WriteLine("PASS: two consecutive verified text sends, swallowed click retry and no duplicates");
+    // Live regression: the user bubble is collapsed, a stale duplicate
+    // remains in the editable composer, and the Stop square is active.
+    await page.SetContentAsync("""
+        <main><section id="conversation"></section></main>
+        <div id="prompt-textarea" contenteditable="true" style="min-height:30px;border:1px solid gray"></div>
+        <button data-testid="send-button" aria-label="Send prompt">Send</button>
+        <script>
+        window.sent=0;window.pastedWhileBusy=false;
+        const input=document.querySelector('#prompt-textarea');
+        input.addEventListener('input',()=>{
+          if(document.querySelector('[data-testid="stop-button"]'))window.pastedWhileBusy=true;
+        });
+        function busyFor(ms){
+          const stop=document.createElement('button');
+          stop.setAttribute('data-testid','stop-button');
+          stop.textContent='Stop';
+          document.body.append(stop);
+          setTimeout(()=>stop.remove(),ms);
+        }
+        window.busyFor=busyFor;
+        busyFor(1200);
+        document.querySelector('[data-testid="send-button"]').addEventListener('click',e=>{
+          if(!e.isTrusted)return;
+          window.sent++;
+          const user=document.createElement('div');
+          user.setAttribute('data-message-author-role','user');
+          user.textContent='Collapsed prompt: only beginning is visible';
+          document.querySelector('#conversation').append(user);
+          // Intentionally leave the stale prompt in the composer.
+          busyFor(3000);
+        });
+        </script>
+        """);
+    var stops=new[]{"[data-testid='stop-button']"};
+    await ChatGptComposer.EnterTextPromptAsync(page,inputs,stops,
+        "Full master outline prompt\nZV_TEST_COLLAPSED","ZV_TEST_COLLAPSED",null,CancellationToken.None);
+    Check(!await page.EvaluateAsync<bool>("window.pastedWhileBusy"),
+        "A new prompt must not be pasted while the previous Stop control is active.");
+    await ChatGptComposer.SendTextAndConfirmAsync(page,inputs,send,"ZV_TEST_COLLAPSED",
+        null,CancellationToken.None,stops,idleBeforePaste:true);
+    Check(await page.EvaluateAsync<int>("window.sent")==1 &&
+        (await page.Locator("#prompt-textarea").InnerTextAsync()).Contains("ZV_TEST_COLLAPSED"),
+        "Generation after Send is a valid handoff despite a collapsed user bubble and stale draft.");
+    await ChatGptComposer.EnterTextPromptAsync(page,inputs,stops,
+        "Next chapter\nZV_TEST_NEXT","ZV_TEST_NEXT",null,CancellationToken.None);
+    Check(!await page.EvaluateAsync<bool>("window.pastedWhileBusy") &&
+        !(await page.Locator("#prompt-textarea").InnerTextAsync()).Contains("ZV_TEST_COLLAPSED"),
+        "The next chapter waits for idle and replaces only the stale composer draft.");
+    await ChatGptComposer.SendTextAndConfirmAsync(page,inputs,send,"ZV_TEST_NEXT",
+        null,CancellationToken.None,stops,idleBeforePaste:true);
+    Check(await page.EvaluateAsync<int>("window.sent")==2,
+        "Second chapter must submit automatically after idle.");
+
+    // If a fast response has already completed despite the unreliable UI,
+    // the strict request ID + end marker must prevent any duplicate Send.
+    await ChatGptComposer.WaitForTextIdleAsync(page,inputs,stops,null,CancellationToken.None);
+    await page.Locator("#prompt-textarea").FillAsync("Stale copy ZV_TEST_DONE");
+    var answer="{\"zerovideo_request_id\":\"ZV_TEST_DONE\",\"chapters\":[],\"zerovideo_end_marker\":\"ZV_END_ZV_TEST_DONE\"}";
+    await page.EvaluateAsync("""
+        value=>{
+          const code=document.createElement('pre');
+          code.id='completed-json';code.textContent=value;
+          document.querySelector('#conversation').append(code);
+        }
+        """,answer);
+    await ChatGptComposer.SendTextAndConfirmAsync(page,inputs,send,"ZV_TEST_DONE",null,
+        CancellationToken.None,stops,async()=>ChatGptResponseRecovery.FindJsonInCodeBlock(
+            await page.Locator("#completed-json").InnerTextAsync(),"ZV_TEST_DONE") is not null);
+    Check(await page.EvaluateAsync<int>("window.sent")==2,
+        "An already completed exact request response must not trigger Send again.");
+    Console.WriteLine("PASS: sequential text sends, idle before paste, collapsed turns, stale drafts and exact JSON recovery");
 }
 
 void VerifyQwenTurboProfile()
