@@ -192,7 +192,7 @@ IMPORTANT IMAGE ROUTING NOTE:
               const draft=!!id && value.includes(id);
               const user=!!id && Array.from(document.querySelectorAll(
                 "[data-message-author-role='user'],[data-role='user'],[data-testid='user-message'],[data-testid*='conversation-turn-user']"))
-                .some(e=>!e.contains(editor) && (e.textContent||'').includes(id));
+                .some(e=>(!editor || !e.contains(editor)) && (e.textContent||'').includes(id));
               const busy=stops.flatMap(matches).some(visible);
               const ready=!!editor && !editor.disabled && !editor.readOnly &&
                 editor.getAttribute('aria-disabled')!=='true';
@@ -248,7 +248,15 @@ IMPORTANT IMAGE ROUTING NOTE:
             try
             {
                 var state=await ReadTextStateAsync(page,inputs,stops,requestId);
-                if((state&3)!=0 || (state&4)!=0)return;
+                if((state&3)!=0)return;
+                if((state&4)!=0)
+                {
+                    // A prior turn can briefly reappear during hydration.
+                    // Do not claim the new request was pasted in that case.
+                    await WaitForTextIdleAsync(page,inputs,stops,log,ct);
+                    deadline=DateTime.UtcNow.AddSeconds(45);
+                    continue;
+                }
                 foreach(var selector in inputs)
                 {
                     var editors=page.Locator(selector);
