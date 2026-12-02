@@ -577,7 +577,45 @@ void VerifyFreshIdeaHistory()
         "Different cartoon incidents must remain eligible.");
     Check(reopened.ForNiche("More Banned Cartoons new ideas").Count == 1,
         "Prior topics must be included in the exclusion prompt for niche variants.");
-    Console.WriteLine("PASS: persistent idea history, niche variants, repeated topics and distinct incidents");
+    Check(!new ZeroVideo.App.Models.ZeroVideoSettings().AllowRecycledIdeas,
+        "Recycling must default off on fresh and older settings.");
+    var settings=JsonSerializer.Deserialize<ZeroVideo.App.Models.ZeroVideoSettings>(
+        "{\"AllowRecycledIdeas\":true}")!;
+    Check(settings.AllowRecycledIdeas,"Opt-in must survive settings deserialization.");
+    Check(!reopened.CanAccept(first,false,Array.Empty<VideoIdeaHistory.Entry>()),
+        "Fresh generation rejects previous titles.");
+    Check(reopened.CanAccept(first,true,Array.Empty<VideoIdeaHistory.Entry>()),
+        "Opt-in permits prior topics.");
+    Check(!reopened.CanAccept(first,true,new[]{first}),
+        "Opt-in must never allow duplicates within the same batch.");
+    Check(reopened.Contains(new("Cartoons","Episode 02: Why the Pokemon Porygon Episode Was Banned","")),
+        "Series numbering must not hide a repeated subject.");
+
+    File.WriteAllText(Path.Combine(folder,"shorts-recovery.json"),
+        "[{\"Idea\":\"A rare Japanese snow festival\",\"Status\":\"Complete\"}]");
+    File.WriteAllText(Path.Combine(folder,"longform-recovery.json"),
+        "[{\"Idea\":\"The lost Italian lighthouse\",\"Status\":\"Pending\"}]");
+    var migrated=new VideoIdeaHistory(folder);
+    var shortIdea=new VideoIdeaHistory.Entry("Winter festivals","A rare Japanese snow festival","");
+    var longIdea=new VideoIdeaHistory.Entry("History","The lost Italian lighthouse","");
+    Check(migrated.Contains(shortIdea)&&migrated.Contains(longIdea),
+        "Both automation queues must contribute to the same history.");
+    Check(migrated.ForNiche("History").Any(x=>x.Title==longIdea.Title),
+        "Manually queued topics with unknown niche must appear in exclusions.");
+    var projects=Path.Combine(folder,"projects");
+    var projectDir=Path.Combine(projects,"saved-video");
+    Directory.CreateDirectory(projectDir);
+    File.WriteAllText(Path.Combine(projectDir,"project.json"),
+        "{\"Topic\":\"The lost Arctic expedition\",\"Title\":\"Edited title\"}");
+    migrated.ImportSavedProjects(projects);
+    migrated.Save();
+    File.Delete(Path.Combine(folder,"shorts-recovery.json"));
+    File.Delete(Path.Combine(folder,"longform-recovery.json"));
+    var afterDeletion=new VideoIdeaHistory(folder);
+    Check(afterDeletion.Contains(shortIdea)&&afterDeletion.Contains(longIdea)&&
+        afterDeletion.Contains(new("History","The lost Arctic expedition","")),
+        "Removing queue rows must not erase history; existing saved projects must also be migrated.");
+    Console.WriteLine("PASS: shared idea history, legacy projects and queues, opt-in recycling and batch deduplication");
 }
 
 void VerifyYouTubeTopicRelevance()
