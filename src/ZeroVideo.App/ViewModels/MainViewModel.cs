@@ -259,7 +259,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             var metadata = Project.Chapters[i];
             Status = $"Writing chapter {i + 1}/{count}: {metadata.Title}";
             Log(Status);
-            var basePrompt = _promptBuilder.BuildChapter(Project, metadata, i);
+            var localFlux=Settings.LocalImageCheckpointFile==LocalImageService.FluxGgufFileName &&
+                Settings.ImageGenerationEngine is ("Local ComfyUI" or "Hybrid");
+            var basePrompt = _promptBuilder.BuildChapter(Project, metadata, i, localFlux);
             ProjectChapter? generatedChapter = null;
 
             for (var shapeAttempt = 1; shapeAttempt <= 2; shapeAttempt++)
