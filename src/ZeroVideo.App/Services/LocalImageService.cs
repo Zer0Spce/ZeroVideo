@@ -583,8 +583,8 @@ public sealed class LocalImageService
             "-W",working.Width.ToString(),"-H",working.Height.ToString(),
             "-s",(boundedSeed==0?1:boundedSeed).ToString(),
             "--backend","diffusion=cuda0,te=cpu,vae=cpu",
-            "--offload-to-cpu","--auto-fit","--max-vram","cuda0=5",
-            "--diffusion-fa","--vae-tiling","-o",output};
+            "--offload-to-cpu","--auto-fit","on","--max-vram","cuda0=5",
+            "--flash-attn","off,diffusion=on","--vae-tiling","-o",output};
     }
 
     private async Task GenerateQwenAsync(string prompt,long seed,bool portrait,
