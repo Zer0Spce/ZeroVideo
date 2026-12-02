@@ -365,7 +365,8 @@ copyrighted photograph.
         // The latest ChatGPT UI sometimes has ZERO assistant-role/markdown
         // nodes. Its visible main text still contains the actual reply.
         var baselineMainText = await ReadMainConversationTextAsync(page);
-        await ChatGptComposer.SendAsync(page, profile.ChatGpt.SendButtons, ct);
+        await ChatGptComposer.SendTextAndConfirmAsync(page,profile.ChatGpt.PromptInputs,
+            profile.ChatGpt.SendButtons,requestId,log,ct);
         log?.Invoke("ChatGPT: prompt sent; waiting for the finished response...");
 
         var response = await WaitForCompletedResponseAsync(
