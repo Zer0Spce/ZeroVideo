@@ -102,11 +102,16 @@ public sealed partial class MainViewModel
 
     // The automation queues are not a history database. Save their topics
     // before rows can disappear, and before generating any new ideas.
+    private string? _importedIdeaProjectRoot;
     private void RememberAutomationIdeas()
     {
         var history=new VideoIdeaHistory(AppPaths.DataDirectory);
+        var root=Settings.ProjectsRoot;
+        var needsImport=!string.Equals(_importedIdeaProjectRoot,root,StringComparison.OrdinalIgnoreCase);
+        if(needsImport)history.ImportSavedProjects(root);
         history.RememberTitles(ShortQueue.Concat(LongFormQueue).Select(row=>row.Idea));
         history.Save();
+        if(needsImport)_importedIdeaProjectRoot=root;
     }
 
     private bool PreserveAutomationHistory()
