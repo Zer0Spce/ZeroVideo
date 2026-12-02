@@ -185,6 +185,9 @@
               <StackPanel DockPanel.Dock="Top">
                 <TextBlock Text="Automation Shorts" FontSize="21" FontWeight="SemiBold"/>
                 <TextBlock Text="Paste a link or idea into each row. Check multiple rows, use Check All or Delete Checked to manage the queue. Only rows are deleted, not MP4s, PNGs or project folders. Video automation still runs sequentially." Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,5,0,12"/>
+                <CheckBox Content="Allow recycled ideas" IsChecked="{Binding Settings.AllowRecycledIdeas, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                          Margin="0,6,0,4" ToolTip="Shared across all idea generators. Off excludes historical topics; on permits older topics but still rejects repeats within a batch. Your preference is saved when generating or saving settings."/>
+                <Button Style="{StaticResource SecondaryButton}" Content="View Shared Idea History" Command="{Binding ViewIdeaHistoryCommand}" HorizontalAlignment="Left" Margin="0,4,0,4"/>
               </StackPanel>
               <StackPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
                 <WrapPanel>
@@ -295,6 +298,9 @@
               <StackPanel DockPanel.Dock="Top">
                 <TextBlock Text="Long Form Automation" FontSize="21" FontWeight="SemiBold"/>
                 <TextBlock Text="Paste a link or idea into each row. Check multiple rows, use Check All or Delete Checked to manage the queue. Videos run sequentially at 16:9. Deleting queue rows does not delete rendered files or project folders." Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,5,0,12"/>
+                <CheckBox Content="Allow recycled ideas" IsChecked="{Binding Settings.AllowRecycledIdeas, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                          Margin="0,6,0,4" ToolTip="Shared across all idea generators. Off excludes historical topics; on permits older topics but still rejects repeats within a batch. Your preference is saved when generating or saving settings."/>
+                <Button Style="{StaticResource SecondaryButton}" Content="View Shared Idea History" Command="{Binding ViewIdeaHistoryCommand}" HorizontalAlignment="Left" Margin="0,4,0,4"/>
               </StackPanel>
               <StackPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
                 <WrapPanel>
@@ -508,6 +514,9 @@
                     <ComboBox Width="110" HorizontalAlignment="Left"
                               ItemsSource="{Binding YouTubeFlowIdeaCounts}"
                               SelectedItem="{Binding YouTubeFlowIdeaCount}"/>
+                    <CheckBox Content="Allow recycled ideas" IsChecked="{Binding Settings.AllowRecycledIdeas, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                              Margin="0,6,0,4" ToolTip="Shared across all idea generators. Off excludes historical topics; on permits older topics but still rejects repeats within a batch. Your preference is saved when generating or saving settings."/>
+                    <Button Style="{StaticResource SecondaryButton}" Content="View Shared Idea History" Command="{Binding ViewIdeaHistoryCommand}" HorizontalAlignment="Left" Margin="0,4,0,4"/>
                     <Button Style="{StaticResource PrimaryButton}" Content="Generate Ideas"
                             Command="{Binding GenerateYouTubeFlowIdeasCommand}" HorizontalAlignment="Left"
                             Margin="0,12,0,8"/>
@@ -1452,12 +1461,15 @@
               <TextBox Text="{Binding IdeaNiche, UpdateSourceTrigger=PropertyChanged}" ToolTip="Examples: Horror, True Crime, History, Science, Space"/>
               <Label Content="NUMBER OF IDEAS" Margin="0,10,0,0"/>
               <TextBox Text="{Binding IdeaCount, UpdateSourceTrigger=LostFocus}"/>
+              <CheckBox Content="Allow recycled ideas" IsChecked="{Binding Settings.AllowRecycledIdeas, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                        Margin="0,6,0,4" ToolTip="Shared across all idea generators. Off excludes historical topics; on permits older topics but still rejects repeats within a batch. Your preference is saved when generating or saving settings."/>
+              <Button Style="{StaticResource SecondaryButton}" Content="View Shared Idea History" Command="{Binding ViewIdeaHistoryCommand}" HorizontalAlignment="Left" Margin="0,4,0,4"/>
               <Button Style="{StaticResource PrimaryButton}" Content="Generate video ideas" Command="{Binding GenerateIdeasCommand}" HorizontalAlignment="Left" Margin="0,14,0,0"/>
               <Button Style="{StaticResource SecondaryButton}" Content="Smart Ideas — Trending Now" Command="{Binding GenerateSmartIdeasCommand}" HorizontalAlignment="Left" Margin="0,8,0,0"
                       ToolTip="Use dated Google News/Trends headlines and ChatGPT to suggest niche-relevant original video ideas. Requires internet."/>
               <TextBlock Text="{Binding IdeaStatus}" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,14,0,0"/>
               <Separator Margin="0,14"/>
-              <TextBlock Text="Check several ideas and choose either Short Form or Long Form Automation. Each queue is independent and duplicate titles are skipped." Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
+              <TextBlock Text="Check several ideas and choose either Short Form or Long Form Automation. Queues are independent but share persistent idea history. Recycling is disabled by default." Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
               <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
                 <Button Style="{StaticResource SecondaryButton}" Content="Check All" Command="{Binding CheckAllIdeasCommand}"/>
                 <Button Style="{StaticResource SecondaryButton}" Content="Clear Checks" Command="{Binding ClearIdeaChecksCommand}"/>
@@ -1523,6 +1535,9 @@
                        MinHeight="60" TextWrapping="Wrap" AcceptsReturn="True"/>
               <Label Content="NUMBER OF EPISODES (3–30)" Margin="0,12,0,0"/>
               <TextBox Text="{Binding SeriesEpisodeCount, UpdateSourceTrigger=LostFocus}"/>
+              <CheckBox Content="Allow recycled ideas" IsChecked="{Binding Settings.AllowRecycledIdeas, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                        Margin="0,6,0,4" ToolTip="Shared across all idea generators. Off excludes historical topics; on permits older topics but still rejects repeats within a batch. Your preference is saved when generating or saving settings."/>
+              <Button Style="{StaticResource SecondaryButton}" Content="View Shared Idea History" Command="{Binding ViewIdeaHistoryCommand}" HorizontalAlignment="Left" Margin="0,4,0,4"/>
               <Button Style="{StaticResource PrimaryButton}" Content="Generate Content Series"
                       Command="{Binding GenerateContentSeriesCommand}" HorizontalAlignment="Left"
                       Margin="0,14,0,6"/>
