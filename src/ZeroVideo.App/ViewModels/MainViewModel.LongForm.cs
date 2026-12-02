@@ -69,7 +69,7 @@ public sealed partial class MainViewModel
         AddLongFormRowCommand = new RelayCommand(() => LongFormQueue.Add(new ShortQueueEntry()));
         RemoveLongFormRowCommand = new RelayCommand(() =>
         {
-            if (!LongFormRunning && LongFormQueue.Count > 1) LongFormQueue.RemoveAt(LongFormQueue.Count - 1);
+            if (!LongFormRunning && LongFormQueue.Count > 1 && PreserveAutomationHistory()) LongFormQueue.RemoveAt(LongFormQueue.Count - 1);
         });
         StartLongFormCommand = new AsyncCommand(()=>RunManagedJobAsync("Long Form Automation",RunLongFormQueueAsync), () => !LongFormRunning);
         ResumeLongFormCommand = new AsyncCommand(()=>RunManagedJobAsync("Long Form Automation — Resume",RunLongFormQueueAsync), () => !LongFormRunning);
@@ -104,6 +104,7 @@ public sealed partial class MainViewModel
                 System.Windows.MessageBoxButton.YesNo,
                 System.Windows.MessageBoxImage.Question)!=
                 System.Windows.MessageBoxResult.Yes)return;
+            if(!PreserveAutomationHistory())return;
             foreach(var row in selected)LongFormQueue.Remove(row);
             if(LongFormQueue.Count==0)LongFormQueue.Add(new ShortQueueEntry());
             Raise(nameof(AllLongFormChecked));
@@ -241,6 +242,7 @@ public sealed partial class MainViewModel
             Status="No unfinished Long Form Automation entries. Add another idea to start.";
             return;
         }
+        if(!PreserveAutomationHistory())return;
         LongFormRunning=true;
         _shortsTtsConfirmed=false;
         (StartLongFormCommand as AsyncCommand)?.RaiseCanExecuteChanged();
