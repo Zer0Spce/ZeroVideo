@@ -32,6 +32,7 @@ try
     await VerifyUserSourcePriorityAndDisabledSources();
     VerifyYouTubeTopicRelevance();
     VerifyFreshIdeaHistory();
+    VerifyQwenTurboProfile();
     await VerifyPixabayNarrationTopicFiltering();
     VerifyRightsReviewedScreencapImport();
     await VerifyChatGptArtworkMixedIntoChronologicalScenes();
@@ -45,6 +46,40 @@ try
 finally
 {
     try { Directory.Delete(baseDir, true); } catch { }
+}
+
+void VerifyQwenTurboProfile()
+{
+    var prompt = "A cartoon character holding a newspaper";
+    var args = LocalImageService.BuildQwenTurboArguments(prompt, 123, false, "test.png");
+    string Value(string key)
+    {
+        var index=Array.IndexOf(args,key);
+        Check(index>=0 && index+1<args.Length, "Missing Qwen argument "+key);
+        return args[index+1];
+    }
+    Check(LocalImageService.QwenTurboChoice!=LocalImageService.FluxGgufFileName,
+        "Qwen must not replace FLUX.");
+    Check(Value("--diffusion-model").EndsWith("Qwen-Image-2.1-Turbo-AD-Q4_K.gguf"),
+        "Must load Turbo Q4 model, not FLUX or base Qwen.");
+    Check(Value("--llm").EndsWith("Qwen3VL-8B-Instruct-Q4_K_M.gguf") &&
+        Value("--vae").EndsWith("qwen_image_2.1_vae_bf16.safetensors"),
+        "Must load Qwen-specific encoder and VAE.");
+    Check(Value("--steps")=="8" && Value("--cfg-scale")=="1.0" &&
+        Value("--sigmas").Split(',').Length==9 && Value("--sigmas").EndsWith(",0.0"),
+        "Turbo uses the exact eight-step schedule.");
+    Check(Value("-W")=="1024" && Value("-H")=="576" && Value("-p")==prompt &&
+        Value("-o")=="test.png" && Value("-s")=="123",
+        "Landscape Qwen CLI preserves prompt, seed, output and safe working resolution.");
+    Check(args.Contains("--offload-to-cpu") && Value("--max-vram")=="cuda0=5" &&
+        Value("--backend")=="diffusion=cuda0,te=cpu,vae=cpu",
+        "Qwen defaults to the conservative 6 GB profile.");
+    var portrait=LocalImageService.BuildQwenTurboArguments(prompt,0,true,"portrait.png");
+    Check(portrait[Array.IndexOf(portrait,"-W")+1]=="576" &&
+        portrait[Array.IndexOf(portrait,"-H")+1]=="1024" &&
+        portrait[Array.IndexOf(portrait,"-s")+1]=="1",
+        "Portrait and nonzero seed fallback must be correct.");
+    Console.WriteLine("PASS: Qwen Turbo isolated CLI profile and preserved FLUX model choice (offline)");
 }
 
 async Task CacheStopsDuplicateRequests()
