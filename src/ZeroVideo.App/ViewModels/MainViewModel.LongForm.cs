@@ -242,7 +242,8 @@ public sealed partial class MainViewModel
             Status="No unfinished Long Form Automation entries. Add another idea to start.";
             return;
         }
-        if(!PreserveAutomationHistory())return;
+        // History is for idea generation; never block recovery of explicit jobs.
+        PreserveAutomationHistory();
         LongFormRunning=true;
         _shortsTtsConfirmed=false;
         (StartLongFormCommand as AsyncCommand)?.RaiseCanExecuteChanged();
