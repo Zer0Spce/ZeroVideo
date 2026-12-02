@@ -483,9 +483,16 @@ public sealed class LocalImageService
         if(!OperatingSystem.IsWindows())
             throw new PlatformNotSupportedException("Qwen Turbo installer requires Windows x64 NVIDIA.");
         Directory.CreateDirectory(QwenRoot);
-        if(!HasQwenTurbo && new DriveInfo(Path.GetPathRoot(QwenRoot)!).AvailableFreeSpace <
-            15L*1024*1024*1024)
-            throw new IOException("Allow 15 GB free disk space for Qwen Turbo and its isolated CUDA runtime.");
+        // Count existing and partial model bytes toward the required disk budget.
+        // Do not demand another full 15 GB just to resume a late-stage download.
+        static long SavedBytes(string path) => File.Exists(path)?new FileInfo(path).Length:
+            File.Exists(path+".partial")?new FileInfo(path+".partial").Length:0;
+        var remaining=Math.Max(0,4_300_000_000L-SavedBytes(QwenModelPath))+
+            Math.Max(0,5_030_000_000L-SavedBytes(QwenEncoderPath))+
+            Math.Max(0,680_000_000L-SavedBytes(QwenVaePath))+
+            (QwenCli is null?4L*1024*1024*1024:256L*1024*1024);
+        if(!HasQwenTurbo && new DriveInfo(Path.GetPathRoot(QwenRoot)!).AvailableFreeSpace < remaining)
+            throw new IOException("Not enough disk space for the remaining Qwen model/runtime downloads.");
         if(QwenCli is null || !File.Exists(Path.Combine(QwenRuntime,".verified")))
         {
             var stage=QwenRuntime+".installing";
@@ -565,6 +572,21 @@ public sealed class LocalImageService
         await RunToolAsync(cli,new[]{"--help"},Path.GetDirectoryName(cli)!,ct);
     }
 
+    // Pure argument construction, also exercised by the Windows offline smoke test.
+    public static string[] BuildQwenTurboArguments(string prompt,long seed,bool portrait,string output)
+    {
+        var working=LocalImageResolutionService.ResolveOutput(portrait,LocalImageResolutionService.Fast);
+        var boundedSeed=seed & 0x7fffffffL;
+        return new[]{"--diffusion-model",QwenModelPath,"--llm",QwenEncoderPath,
+            "--vae",QwenVaePath,"-p",prompt,"--steps","8","--cfg-scale","1.0",
+            "--sampling-method","euler","--sigmas",QwenSigmas,
+            "-W",working.Width.ToString(),"-H",working.Height.ToString(),
+            "-s",(boundedSeed==0?1:boundedSeed).ToString(),
+            "--backend","diffusion=cuda0,te=cpu,vae=cpu",
+            "--offload-to-cpu","--auto-fit","--max-vram","cuda0=5",
+            "--diffusion-fa","--vae-tiling","-o",output};
+    }
+
     private async Task GenerateQwenAsync(string prompt,long seed,bool portrait,
         string destination,ZeroVideoSettings settings,Action<string>? log,CancellationToken ct)
     {
@@ -593,14 +615,7 @@ public sealed class LocalImageService
         try
         {
             log?.Invoke("Qwen Turbo Q4: 8-step fixed schedule, 6 GB GPU profile, CPU text encoder/VAE, "+working+".");
-            var args=new[]{"--diffusion-model",QwenModelPath,"--llm",QwenEncoderPath,
-                "--vae",QwenVaePath,"-p",prompt,"--steps","8","--cfg-scale","1.0",
-                "--sampling-method","euler","--sigmas",QwenSigmas,
-                "-W",working.Width.ToString(),"-H",working.Height.ToString(),
-                "-s",((seed & 0x7fffffffL)==0?1:seed & 0x7fffffffL).ToString(),
-                "--backend","diffusion=cuda0,te=cpu,vae=cpu",
-                "--offload-to-cpu","--auto-fit","--max-vram","cuda0=5",
-                "--diffusion-fa","--vae-tiling","-o",temporary};
+            var args=BuildQwenTurboArguments(prompt,seed,portrait,temporary);
             await RunToolAsync(cli,args,Path.GetDirectoryName(cli)!,ct);
             await VerifyPngDimensionsAsync(temporary,working,ct);
             if(output!=working)
