@@ -1071,11 +1071,24 @@ public sealed class LocalImageService
         IReadOnlyList<ProjectCharacter> cast=identity is null
             ? CharacterConsistencyService.Match(project,scene)
             : [];
+        var usingFlux=Path.GetFileName(settings.LocalImageCheckpointFile)==FluxGgufFileName;
+        if(usingFlux)
+        {
+            // A name in narration alone must not introduce an off-screen
+            // character into an existing scene prompt.
+            var visual=(scene.ImagePrompt??"")+" "+(scene.VisualQuery??"");
+            cast=cast.Where(c=>!string.IsNullOrWhiteSpace(c.Name) &&
+                System.Text.RegularExpressions.Regex.IsMatch(visual,
+                    @"(?<!\w)"+System.Text.RegularExpressions.Regex.Escape(c.Name.Trim())+@"(?!\w)",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase)).ToArray();
+        }
         var main=cast.FirstOrDefault();
         var descriptions=cast.Count==0?"":string.Join("; ",cast.Select(character=>
             character.Name+": "+CharacterConsistencyService.IdentityDescription(character)));
-        var reference=main is null?null:
+        var reference=main is null || (usingFlux && cast.Count>1)?null:
             CharacterConsistencyService.GetExistingReference(project,main);
+        if(usingFlux && cast.Count>1)
+            log?.Invoke("FLUX multi-character scene: text appearance guidance only; a single portrait will not seed the whole group.");
         // Hash each scene independently. Small arithmetic offsets of a
         // fixed character seed and a full-scene img2img anchor made shots
         // unnecessarily alike in older builds.
@@ -1173,6 +1186,72 @@ public sealed class LocalImageService
         if(name.Length==0)throw new InvalidDataException(
             "ComfyUI returned an empty reference filename.");
         return name;
+    }
+
+    // FLUX Schnell Q4 works best with a short, concrete visual description,
+    // not a concatenation of the whole documentary topic and narration.
+    // Keep the depicted scene/cast authoritative and never add a person to
+    // an explicitly empty location or object-only frame.
+    public static string BuildFluxScenePrompt(string? narration,string? direction,
+        string? query,string style,bool portrait,string? characterDescription=null,
+        string? identityName=null)
+    {
+        var visual=CompactLocalText(direction,750);
+        var subject=CompactLocalText(query,140);
+        if(visual.Length==0)
+            visual=subject.Length>0?subject:CompactLocalText(narration,480);
+        var relevant=visual+" "+subject;
+        var regexOptions=System.Text.RegularExpressions.RegexOptions.IgnoreCase |
+            System.Text.RegularExpressions.RegexOptions.CultureInvariant;
+        bool Match(string pattern) =>
+            System.Text.RegularExpressions.Regex.IsMatch(relevant,pattern,regexOptions);
+        var noPeople=Match(@"\b(?:no (?:visible )?(?:people|persons?|humans?|characters|figures)|without (?:any )?(?:people|persons?|humans?|characters|figures)|unoccupied|deserted|empty (?:room|house|street)|(?:object|document|landscape|architecture|exterior)[ -]only)\b");
+        var people=!noPeople && (!string.IsNullOrWhiteSpace(characterDescription) ||
+            !string.IsNullOrWhiteSpace(identityName) ||
+            Match(@"\b(?:person|people|man|woman|men|women|boy|girl|child|children|family|characters?|cartoon cast|father|mother|face|eyes|hands?|arms?|holding|standing|sitting|walking|wearing|speaking|talking|looking|detective|scientist|reporter)\b"));
+        var closeFace=Match(@"\b(?:facial close-up|face close-up|headshot|portrait|close-up of (?:his|her|the) face)\b");
+        var visibleHands=Match(@"\b(?:hands?|holding|grasping|carrying|writing|pointing|reading|reaching|gripping)\b");
+        var styleText=style switch
+        {
+            "Cartoon explainer" => "Clean 2D animation cel, bold consistent outlines, flat colors and cel shading, recognizable character designs.",
+            "Cinematic Comic Explainer" => "Cinematic 2D graphic novel, crisp ink contours, controlled directional lighting and expressive cel shading.",
+            "Editorial Cartoon Explainer" => "Colorful editorial 2D cartoon, clear ink contours and warm cel shading.",
+            "Vintage Comic Panel" => "Single vintage printed 1960s comic panel, strong black ink lines, flat CMYK color and restrained halftone dots.",
+            "Comic Book Explainer" => "Vintage comic book page with clearly separated panels, bold black gutters, flat ink colors and printed halftones.",
+            "Stickman explainer" => "Simple 2D stick figures, round heads, dot eyes, stick limbs and minimal flat colors.",
+            "Whiteboard explainer" => "Simple whiteboard marker illustration, clean linework and restrained accent colors.",
+            "Hand-drawn explainer" => "Hand-drawn sketchbook illustration, clean pencil and ink contours, lightly colored paper.",
+            _ => IllustratedStyleCue(style)
+        };
+        var parts=new List<string>{visual};
+        // Keep the planned search subject only when it clarifies a short visual
+        // direction, never append the entire spoken story or unrelated title.
+        if(!string.IsNullOrWhiteSpace(direction) && visual.Length<80 &&
+            subject.Length>0 && !visual.Contains(subject,StringComparison.OrdinalIgnoreCase))
+            parts.Add("Scene subject: "+subject);
+        parts.Add(styleText);
+        if(people)
+        {
+            parts.Add("Show only the characters specified in this scene, each once, with distinct identities and clearly separated silhouettes.");
+            if(style!="Stickman explainer")
+            {
+                parts.Add("Consistent facial proportions, aligned visible eyes looking naturally in the intended direction, coherent head and body proportions.");
+                if(!closeFace)
+                    parts.Add("Natural posture, correctly connected shoulders, arms and hands belonging to each individual character; clean, readable silhouette.");
+                if(visibleHands)
+                    parts.Add("Simple natural hand poses, style-appropriate finger count, hands connected to wrists and a clear grip on the described prop.");
+            }
+            if(!string.IsNullOrWhiteSpace(characterDescription))
+                parts.Add("Appearance of the depicted characters only: "+CompactLocalText(characterDescription,240));
+            if(!string.IsNullOrWhiteSpace(identityName))
+                parts.Add("Maintain recognizable facial identity of "+CompactLocalText(identityName,90)+" when visible; preserve the planned action and framing.");
+        }
+        else if(noPeople)
+            parts.Add("Unoccupied setting; focus entirely on the specified objects and environment.");
+        parts.Add(portrait?"Vertical 9:16 composition.":"Horizontal 16:9 composition.");
+        parts.Add(style=="Comic Book Explainer"?"Readable panel layout.":"One clear coherent scene, uncluttered composition.");
+        parts.Add("Unlettered visual, clean image without captions, watermarks or overlays.");
+        return string.Join(" ",parts);
     }
 
     private static string CompactLocalText(string? value,int limit=360)
@@ -1472,6 +1551,12 @@ public sealed class LocalImageService
                 "one coherent cinematic scene",
             "no subtitles, no readable text, no watermark, no logos or UI"
         }.Where(x=>!string.IsNullOrWhiteSpace(x)));
+        if(isFlux)
+        {
+            positive=BuildFluxScenePrompt(narration,direction,query,style,portrait,
+                characterDescription,realPersonIdentity?.Name);
+            log?.Invoke("FLUX scene-specific prompt: simplified composition and positive anatomy guidance (4-step Schnell unchanged).");
+        }
         var negative="bad anatomy, distorted hands, blurry, low-detail, text, " +
             "words, lettering, speech bubbles, captions, watermark, logo, "+
             "interface, screen capture, random extra objects, generic empty room";
