@@ -28,15 +28,17 @@ public sealed partial class MainViewModel
         " · "+(_localImages.HasIllustratedCheckpoint?
             "DreamShaper XL installed":"DreamShaper XL not installed")+
         " · "+(_localImages.HasFluxSchnell?
-            "FLUX schnell Q4 installed":"FLUX schnell Q4 not installed");
+            "FLUX schnell Q4 installed":"FLUX schnell Q4 not installed")+
+        " · "+(_localImages.HasQwenTurbo?"Qwen Turbo Q4 installed":"Qwen Turbo Q4 not installed");
     public IReadOnlyList<string> LocalImageModelChoices { get; } =
         [LocalImageService.SdxlFileName, LocalImageService.IllustratedFileName,
-         LocalImageService.FluxGgufFileName];
+         LocalImageService.FluxGgufFileName, LocalImageService.QwenTurboChoice];
     public IReadOnlyList<string> ImageGenerationEngines { get; } =
         ["ChatGPT","Local ComfyUI","Hybrid"];
     public ICommand InstallLocalImagesCommand { get; private set; } = null!;
     public ICommand InstallIllustratedModelCommand { get; private set; } = null!;
     public ICommand InstallFluxSchnellCommand { get; private set; } = null!;
+    public ICommand InstallQwenTurboCommand { get; private set; } = null!;
     public ICommand RepairFluxNodesCommand { get; private set; } = null!;
     public ICommand RestartLocalEngineCommand { get; private set; } = null!;
 
@@ -53,6 +55,8 @@ public sealed partial class MainViewModel
         InstallIllustratedModelCommand=new AsyncCommand(()=>RunManagedJobAsync("Illustrated model installation",InstallIllustratedModelAsync));
         InstallFluxSchnellCommand=new AsyncCommand(()=>RunManagedJobAsync(
             "FLUX schnell Q4 setup",InstallFluxSchnellAsync));
+        InstallQwenTurboCommand=new AsyncCommand(()=>RunManagedJobAsync(
+            "Qwen Image 2.1 Turbo setup",InstallQwenTurboAsync));
         RepairFluxNodesCommand=new AsyncCommand(()=>RunManagedJobAsync(
             "Repair FLUX GGUF nodes",RepairFluxNodesAsync));
         RestartLocalEngineCommand=new AsyncCommand(()=>RunManagedJobAsync(
@@ -205,6 +209,45 @@ public sealed partial class MainViewModel
         finally{LocalImageBusy=false;}
     }
 
+    private async Task InstallQwenTurboAsync()
+    {
+        if(LocalImageBusy)return;
+        var consent=MessageBox.Show(
+            "INSTALL QWEN-IMAGE 2.1 TURBO Q4 (OPTIONAL RESEARCH MODEL)?\n\n"+
+            "Qwen is licensed for noncommercial research and evaluation. "+
+            "Commercial use, including monetized video production, requires separate permission. "+
+            "Review: https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo/blob/main/LICENSE\n\n"+
+            "Download approximately 9.9 GB of model assets plus the isolated CUDA runtime. "+
+            "Allow 15 GB free disk space. Downloads resume and model/runtime files are SHA-256 verified. "+
+            "The RTX 3060 6 GB profile uses CPU offloading and 1024x576 native generation "+
+            "(576x1024 portrait); higher resolutions use FFmpeg Lanczos upscale. "+
+            "32 GB system RAM is recommended; speed and quality on this GPU are not guaranteed. "+
+            "FLUX, SDXL, DreamShaper, existing ComfyUI and projects are preserved.\n\n"+
+            "Install for permitted research/evaluation use?",
+            "ZeroVideo — Install Qwen Turbo",MessageBoxButton.YesNo,MessageBoxImage.Question);
+        if(consent!=MessageBoxResult.Yes)return;
+        LocalImageBusy=true;
+        try
+        {
+            await _localImages.InstallQwenTurboAsync(LocalProgress,_cts.Token);
+            await _localImages.EnsureQwenReadyAsync(_cts.Token);
+            Settings.LocalImageCheckpointFile=LocalImageService.QwenTurboChoice;
+            await _settingsService.SaveAsync(Settings);
+            Raise(nameof(Settings));
+            Raise(nameof(LocalImageAvailability));
+            LocalImageStatus="Qwen Turbo installed and selected. Run Generate 3 Style Samples to test GPU inference. "+
+                "Your existing FLUX remains selectable; image reference editing is not yet enabled.";
+        }
+        catch(OperationCanceledException)
+        { LocalImageStatus="Qwen installation canceled. Completed model files and partial downloads are retained."; }
+        catch(Exception ex)
+        {
+            LocalImageStatus="Qwen setup failed: "+ex.Message;
+            Log("Qwen installer: "+ex);
+        }
+        finally { LocalImageBusy=false; Raise(nameof(LocalImageAvailability)); }
+    }
+
     private async Task InstallFluxSchnellAsync()
     {
         if(LocalImageBusy)return;
@@ -266,6 +309,12 @@ public sealed partial class MainViewModel
         LocalImageBusy=true;
         try
         {
+            if(Settings.LocalImageCheckpointFile==LocalImageService.QwenTurboChoice)
+            {
+                await _localImages.EnsureQwenReadyAsync(_cts.Token);
+                LocalImageStatus="Qwen Turbo runtime ready. It launches on demand; no ComfyUI server required. Run style samples to test inference.";
+                return;
+            }
             await _localImages.StartAsync(LocalProgress,_cts.Token);
             LocalImageStatus="ComfyUI is running at http://127.0.0.1:8188 "+
                 "(localhost only). Existing ChatGPT image workflow remains available.";
@@ -278,6 +327,12 @@ public sealed partial class MainViewModel
     {
         try
         {
+            if(Settings.LocalImageCheckpointFile==LocalImageService.QwenTurboChoice)
+            {
+                await _localImages.EnsureQwenReadyAsync(_cts.Token);
+                LocalImageStatus="Qwen Turbo runtime and model files present. Generate a sample to verify GPU inference.";
+                return;
+            }
             var online=await _localImages.IsOnlineAsync(_cts.Token);
             if(!online)
                 LocalImageStatus="ComfyUI is not responding. Click Start Local Engine.";
@@ -298,11 +353,13 @@ public sealed partial class MainViewModel
         if(LocalImageBusy)return;
         var selected=string.IsNullOrWhiteSpace(Settings.LocalImageCheckpointFile)?
             LocalImageService.SdxlFileName:Settings.LocalImageCheckpointFile;
-        var checkpointPath=selected==LocalImageService.FluxGgufFileName?
+        var isQwen=selected==LocalImageService.QwenTurboChoice;
+        var checkpointPath=isQwen?LocalImageService.QwenModelPath:
+            selected==LocalImageService.FluxGgufFileName?
             LocalImageService.FluxModelPath:
             Path.Combine(LocalImageService.PortableRoot,"ComfyUI","models",
                 "checkpoints",Path.GetFileName(selected));
-        if(!File.Exists(checkpointPath))
+        if(!File.Exists(checkpointPath) || (isQwen && !_localImages.HasQwenTurbo))
         {
             LocalImageStatus="Install the selected local model before benchmarking: "+selected;
             return;
@@ -311,7 +368,7 @@ public sealed partial class MainViewModel
         var folder=Path.Combine(LocalImageService.Root,"Benchmarks",
             DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" +
                 (selected==LocalImageService.IllustratedFileName?"DreamShaperXL":
-                 selected==LocalImageService.FluxGgufFileName?"FluxSchnellQ4":"SDXLBase"));
+                 selected==LocalImageService.FluxGgufFileName?"FluxSchnellQ4":isQwen?"QwenTurboQ4":"SDXLBase"));
         Directory.CreateDirectory(folder);
         var styles=new[]
         {
@@ -321,7 +378,8 @@ public sealed partial class MainViewModel
         };
         try
         {
-            await _localImages.StartAsync(LocalProgress,_cts.Token);
+            if(isQwen)await _localImages.EnsureQwenReadyAsync(_cts.Token);
+            else await _localImages.StartAsync(LocalProgress,_cts.Token);
             foreach(var (style,index) in styles.Select((value,i)=>(value,i)))
             {
                 LocalImageStatus=$"Rendering benchmark {index+1}/{styles.Length}: {style}";
