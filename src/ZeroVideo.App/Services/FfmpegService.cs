@@ -967,6 +967,36 @@ public sealed class FfmpegService(ProcessRunner runner, DependencyService depend
         }
     }
 
+    // YouTube Flow shares the exact Long Form caption timing/style/burn code.
+    public async Task<NarrationTimelineService.ChapterTiming> PlanNarratedChapterAsync(
+        ProjectChapter chapter,double seconds,ZeroVideoSettings settings,
+        Action<string>? log,CancellationToken ct)
+    {
+        var speech=await DetectNarrationSpeechAsync(chapter,settings,seconds,log,ct);
+        return NarrationTimelineService.Plan(chapter,seconds,speech);
+    }
+
+    public async Task ApplyYouTubeFlowCaptionsAsync(VideoProject project,
+        NarrationTimelineService.ChapterTiming timing,string videoPath,string srtPath,
+        string renderDir,ZeroVideoSettings settings,Action<string>? log,CancellationToken ct)
+    {
+        if(project.Chapters.Count!=1)
+            throw new ArgumentException("YouTube Flow needs one continuous narration timeline.");
+        if(project.Options.GenerateCaptions)
+            await WriteSrtAsync(project,srtPath,new[]{timing},ct);
+        if(!CaptionRenderPolicy.ShouldBurn(project.Options,project.AspectRatio))return;
+        var ass=Path.Combine(renderDir,"youtube-flow-captions.ass");
+        if(!await WriteBoldCaptionAssAsync(project,new[]{timing},ass,log,ct))
+            throw new InvalidDataException("Caption burn selected but no narration cues were available.");
+        var temp=Path.Combine(renderDir,"youtube-flow-captioned-"+Guid.NewGuid().ToString("N")+".mp4");
+        try
+        {
+            await BurnCaptionAssAsync(videoPath,ass,temp,settings,renderDir,log,ct);
+            File.Move(temp,videoPath,true);
+        }
+        finally { if(File.Exists(temp))File.Delete(temp); }
+    }
+
     private async Task<bool> WriteBoldCaptionAssAsync(
         VideoProject project,
         IReadOnlyList<NarrationTimelineService.ChapterTiming> timelines,
