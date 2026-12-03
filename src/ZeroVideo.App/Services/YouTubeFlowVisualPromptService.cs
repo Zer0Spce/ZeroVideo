@@ -91,6 +91,47 @@ Exactly ONE finished original illustration. No explanation.
 """;
     }
 
+    // Keep local generation on the same editorial/non-franchise policy as
+    // ChatGPT, but use a compact visual description for FLUX Schnell.
+    public static string BuildLocalSceneDirection(string title,PixabayFootageScene scene)
+    {
+        var protectedTopic=IsCartoonTopic(title);
+        var query=SafeDocumentaryContext(scene.SearchQuery);
+        var excerpt=protectedTopic?SafeDocumentaryContext(scene.NarrationExcerpt):scene.NarrationExcerpt;
+        if(excerpt.Length>400)excerpt=excerpt[..400];
+        var mood=scene.Mood switch
+        {
+            "ominous"=>"Dark suspenseful lighting",
+            "tense"=>"Controlled high-contrast lighting",
+            "somber"=>"Muted respectful tones",
+            "upbeat"=>"Natural optimistic lighting",
+            "calm"=>"Peaceful natural lighting",
+            _=>"Natural documentary lighting"
+        };
+        return $"Single original editorial illustration of {query}. Specific context: {excerpt}. "+
+            $"{mood}. One clear subject and coherent environment. "+
+            (protectedTopic?"Real-world non-franchise context, unbranded objects, no recognizable cartoon characters or official episode artwork. ":
+                "Illustrative reconstruction, not an authentic historical photograph. ")+
+            "Simple natural poses where people are needed, no text, no logos or fake evidence.";
+    }
+
+    public static string LocalSourceSignature(ZeroVideo.App.Models.ZeroVideoSettings settings) =>
+        string.Join("|","local-scene-v1",settings.LocalImageCheckpointFile,
+            settings.LocalImageResolutionPreset,settings.LocalImageResolutionMode);
+
+    public static string LocalSceneFingerprint(string title,string ratio,PixabayFootageScene scene,
+        ZeroVideo.App.Models.ZeroVideoSettings settings) =>
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(string.Join("\n",LocalSourceSignature(settings),
+                title,ratio,scene.SceneNumber,scene.NarrationExcerpt,scene.SearchQuery,scene.Mood))))[..16];
+
+    public static long LocalSceneMediaId(string fingerprint)
+    {
+        // Reserve a distinct negative ID range, independent of ChatGPT,
+        // narration cards, Commons IDs and positive stock video IDs.
+        return long.MinValue/4-Convert.ToInt64(fingerprint[..12],16);
+    }
+
     public static string BuildThumbnailPrompt(string title, string script,
         string style, string headline)
     {
