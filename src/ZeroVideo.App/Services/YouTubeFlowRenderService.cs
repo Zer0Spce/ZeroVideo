@@ -6,8 +6,8 @@ using ZeroVideo.App.Models;
 namespace ZeroVideo.App.Services;
 
 /// <summary>
-/// Separate stock-video renderer. Never invokes the legacy caption/subtitle pipeline.
-/// Builds uniform six-second silent H.264 shots and muxes only the verified narration.
+/// Stock-video renderer with optional shared Long Form captions and audio finishing.
+/// Source footage stays muted; the verified narration is always the master clock.
 /// </summary>
 public sealed class YouTubeFlowRenderService(ProcessRunner runner, FfmpegService ffmpeg)
 {
@@ -65,11 +65,94 @@ public sealed class YouTubeFlowRenderService(ProcessRunner runner, FfmpegService
         return weights.Select(w => narrationSeconds * w / sum).ToArray();
     }
 
+    public static ProjectOptions ExportOptions(ZeroVideoSettings settings) => new()
+    {
+        GenerateCaptions=settings.YouTubeFlowExportSrt,
+        BurnInBoldCaptions=settings.YouTubeFlowBurnCaptions,
+        AddBackgroundMusic=settings.YouTubeFlowAddMusic,
+        BackgroundMusicPath=settings.YouTubeFlowMusicPath,
+        BackgroundMusicVolume=Math.Pow(10,Math.Clamp(settings.YouTubeFlowMusicDb,-60,0)/20),
+        AddSoundEffects=settings.YouTubeFlowSfxHook
+    };
+
+    public static string ExportFingerprint(string ratio,IEnumerable<string> sources,ProjectOptions options)
+    {
+        var music=options.AddBackgroundMusic?new FileInfo(options.BackgroundMusicPath??
+            throw new InvalidDataException("Choose a background music file.")):null;
+        if(music is not null&&!music.Exists)
+            throw new FileNotFoundException("Selected YouTube Flow background music is missing.",music.FullName);
+        var key=string.Join("|","flow-finish-v1",ratio,string.Join(">",sources),
+            options.GenerateCaptions,options.BurnInBoldCaptions,options.AddBackgroundMusic,
+            options.AddSoundEffects,music?.FullName??"",
+            music?.Length.ToString(CultureInfo.InvariantCulture)??"",
+            music?.LastWriteTimeUtc.Ticks.ToString(CultureInfo.InvariantCulture)??"",
+            options.AddBackgroundMusic?options.BackgroundMusicVolume.ToString("R",CultureInfo.InvariantCulture):"");
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(key)))[..12];
+    }
+
+    public static VideoProject CreateCaptionProject(string title,string ratio,string narration,
+        string voiceover,IReadOnlyList<PixabayFootageScene> scenes,ProjectOptions options)
+    {
+        return new VideoProject
+        {
+            Title=title,Topic=title,AspectRatio=ratio,Options=options,
+            Chapters=[new ProjectChapter
+            {
+                Number=1,Title=title,Narration=narration,AudioPath=voiceover,
+                Scenes=scenes.Select((scene,index)=>new ProjectScene
+                {
+                    Number=index+1,Narration=scene.NarrationExcerpt,
+                    TargetSeconds=Math.Max(1,NarrationTimelineService.SplitWords(scene.NarrationExcerpt).Count)
+                }).ToList()
+            }]
+        };
+    }
+
+    // Generate a short, quiet rising tonal cue with FFmpeg; no external SFX asset,
+    // no looping sound effect and no additional time before narration.
+    // Music loops to voice duration; source clip audio never enters the mix.
+    public static string BuildFinalMuxArgs(string concatList,string voiceover,string output,
+        double duration,ProjectOptions options)
+    {
+        var args="-hide_banner -loglevel error -nostdin -y -safe 0 -f concat "+
+            "-i "+Quote(concatList)+" -i "+Quote(voiceover);
+        var filters=new List<string>();
+        var tracks=new List<string>();
+        var index=2;
+        if(options.AddBackgroundMusic)
+        {
+            if(string.IsNullOrWhiteSpace(options.BackgroundMusicPath)||
+                !File.Exists(options.BackgroundMusicPath))
+                throw new FileNotFoundException("YouTube Flow background music is enabled but its file is missing.",options.BackgroundMusicPath);
+            args+=" -stream_loop -1 -i "+Quote(options.BackgroundMusicPath);
+            var gain=Math.Clamp(options.BackgroundMusicVolume,0,1).ToString("0.######",CultureInfo.InvariantCulture);
+            filters.Add($"[{index++}:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,asetpts=PTS-STARTPTS,volume={gain}[bg]");
+            tracks.Add("[bg]");
+        }
+        if(options.AddSoundEffects)
+        {
+            args+=" -f lavfi -i "+Quote("aevalsrc=0.065*sin(2*PI*(240*t+360*t*t)):s=48000:d=0.7");
+            filters.Add($"[{index}:a:0]aformat=sample_fmts=fltp:channel_layouts=stereo,afade=t=in:st=0:d=0.06,afade=t=out:st=0.24:d=0.46[hook]");
+            tracks.Add("[hook]");
+        }
+        if(tracks.Count>0)
+        {
+            filters.Insert(0,"[1:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,asetpts=PTS-STARTPTS[voice]");
+            filters.Add("[voice]"+string.Concat(tracks)+$"amix=inputs={tracks.Count+1}:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95:level=false:latency=true[a]");
+            args+=" -filter_complex "+Quote(string.Join(";",filters))+" -map 0:v:0 -map "+Quote("[a]");
+        }
+        else args+=" -map 0:v:0 -map 1:a:0";
+        return args+" -t "+duration.ToString("0.000",CultureInfo.InvariantCulture)+
+            " -c:v copy -c:a aac -b:a 192k -movflags +faststart "+Quote(output);
+    }
+
     public async Task<string> RenderAsync(
         IReadOnlyList<PixabayFlowClip> clips, string voiceover, string output,
         string ratio, ZeroVideoSettings settings,
         Action<string>? log, CancellationToken ct,
-        IReadOnlyList<PixabayFootageScene>? scenes = null)
+        IReadOnlyList<PixabayFootageScene>? scenes = null,
+        VideoProject? captionProject = null,
+        NarrationTimelineService.ChapterTiming? narrationTiming = null)
     {
         if (clips.Count == 0) throw new InvalidOperationException("No Pixabay video clips available.");
         if (!File.Exists(voiceover)) throw new FileNotFoundException("Narration file missing.", voiceover);
@@ -88,7 +171,10 @@ public sealed class YouTubeFlowRenderService(ProcessRunner runner, FfmpegService
             // Distribute narration time across its chronological script segments.
             // A group's video shots fill only that segment, preventing the next
             // subject from starting 5-10 seconds before/after its spoken lines.
-            var sceneDurations = PlanSceneDurations(scenes, duration);
+            var sceneDurations = narrationTiming is null?PlanSceneDurations(scenes,duration):
+                narrationTiming.Scenes.Select(beat=>beat.Duration).ToArray();
+            if(sceneDurations.Length!=scenes.Count)
+                throw new InvalidDataException("Caption and visual scene timing counts differ.");
             var orderedSceneClips = scenes.SelectMany(scene =>
                 clips.Where(c => c.SearchQuery.Equals(scene.SearchQuery,
                     StringComparison.OrdinalIgnoreCase))).ToList();
@@ -193,18 +279,34 @@ public sealed class YouTubeFlowRenderService(ProcessRunner runner, FfmpegService
         await File.WriteAllTextAsync(concatList, sb.ToString(), ct);
 
         var temp = Path.Combine(work, "youtube-flow-output.part.mp4");
-        var end = duration.ToString("0.000", CultureInfo.InvariantCulture);
-        var muxArgs = "-hide_banner -loglevel error -y -safe 0 -f concat " +
-            "-i " + Quote(concatList) + " -i " + Quote(voiceover) +
-            " -map 0:v:0 -map 1:a:0 -t " + end +
-            " -c:v copy -c:a aac -b:a 192k -movflags +faststart " + Quote(temp);
-        log?.Invoke("FFmpeg: stitching clips and muxing narration (captions disabled).");
-        var mux = await runner.RunAsync(settings.FfmpegPath, muxArgs, ct: ct);
-        if (mux.ExitCode != 0)
-            throw new InvalidOperationException("FFmpeg final merge failed: " + Tail(mux.StdErr));
-        if (!File.Exists(temp) || new FileInfo(temp).Length < 8192)
-            throw new InvalidDataException("FFmpeg returned an empty video. Original footage remains saved.");
-        File.Move(temp, output, true);
+        var tempSrt=Path.Combine(work,"youtube-flow-output.part.srt");
+        var options=captionProject?.Options??new ProjectOptions
+        { GenerateCaptions=false,BurnInBoldCaptions=false };
+        try
+        {
+            var muxArgs=BuildFinalMuxArgs(concatList,voiceover,temp,duration,options);
+            log?.Invoke($"FFmpeg: stitching muted clips with narration; music {(options.AddBackgroundMusic?"ON":"OFF")}, opening SFX {(options.AddSoundEffects?"ON":"OFF")}.");
+            var mux=await runner.RunAsync(settings.FfmpegPath,muxArgs,ct:ct);
+            if(mux.ExitCode!=0)
+                throw new InvalidOperationException("FFmpeg final merge failed: "+Tail(mux.StdErr));
+            if(!File.Exists(temp)||new FileInfo(temp).Length<8192)
+                throw new InvalidDataException("FFmpeg returned an empty video. Original footage remains saved.");
+            if(captionProject is not null && (options.GenerateCaptions||options.BurnInBoldCaptions))
+            {
+                if(narrationTiming is null)throw new InvalidDataException("Missing narration caption timeline.");
+                await ffmpeg.ApplyYouTubeFlowCaptionsAsync(captionProject,narrationTiming,temp,
+                    tempSrt,work,settings,log,ct);
+            }
+            await ffmpeg.ValidateAudibleAudioAsync(temp,settings,"YouTube Flow final video",log,ct);
+            File.Move(temp,output,true);
+            if(options.GenerateCaptions && File.Exists(tempSrt))
+                File.Move(tempSrt,Path.ChangeExtension(output,".srt"),true);
+        }
+        finally
+        {
+            if(File.Exists(temp))File.Delete(temp);
+            if(File.Exists(tempSrt))File.Delete(tempSrt);
+        }
         log?.Invoke("YouTube Flow MP4 ready: " + output);
         return output;
     }
