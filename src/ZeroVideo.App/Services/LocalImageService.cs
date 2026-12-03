@@ -1430,7 +1430,7 @@ public sealed class LocalImageService
         return "Inspect the local ComfyUI Python console for the error details.";
     }
 
-    private static async Task VerifyPngDimensionsAsync(
+    public static async Task VerifyPngDimensionsAsync(
         string path,LocalImageResolutionService.Resolution expected,
         CancellationToken ct)
     {
