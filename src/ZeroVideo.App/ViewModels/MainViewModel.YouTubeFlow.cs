@@ -104,6 +104,7 @@ public sealed partial class MainViewModel
     public ICommand GenerateYouTubeFlowScriptCommand { get; private set; } = null!;
     public ICommand BuildYouTubeFlowCommand { get; private set; } = null!;
     public ICommand SaveYouTubeFlowSettingsCommand { get; private set; } = null!;
+    public ICommand BrowseYouTubeFlowMusicCommand { get; private set; } = null!;
     public ICommand OpenYouTubeFlowOutputCommand { get; private set; } = null!;
     public ICommand GenerateYouTubeFlowSeoCommand { get; private set; } = null!;
     public ICommand GenerateYouTubeFlowThumbnailConceptsCommand { get; private set; } = null!;
@@ -135,10 +136,24 @@ public sealed partial class MainViewModel
         });
         GenerateYouTubeFlowScriptCommand = new AsyncCommand(() =>
             RunManagedJobAsync("YouTube Flow — Script", GenerateYouTubeFlowScriptAsync));
+        BrowseYouTubeFlowMusicCommand = new RelayCommand(() =>
+        {
+            var dialog=new Microsoft.Win32.OpenFileDialog
+            {
+                Title="Select YouTube Flow background music",
+                Filter="Audio files|*.mp3;*.wav;*.m4a;*.aac;*.flac;*.ogg|All files|*.*",
+                CheckFileExists=true
+            };
+            if(dialog.ShowDialog()!=true)return;
+            Settings.YouTubeFlowMusicPath=dialog.FileName;
+            Settings.YouTubeFlowAddMusic=true;
+            Raise(nameof(Settings));
+            YouTubeFlowStatus="Background music selected. Save output settings to retain your choices.";
+        });
         SaveYouTubeFlowSettingsCommand = new AsyncCommand(async () =>
         {
             await _settingsService.SaveAsync(Settings);
-            YouTubeFlowStatus = "Pixabay key/settings saved locally.";
+            YouTubeFlowStatus = "YouTube Flow settings saved locally.";
         });
         BuildYouTubeFlowCommand = new AsyncCommand(() =>
             RunManagedJobAsync("YouTube Flow — Stock Video", BuildYouTubeFlowAsync));
@@ -471,6 +486,14 @@ public sealed partial class MainViewModel
         {
             if (YouTubeFlowScript.Trim().Length < 100)
                 throw new InvalidOperationException("Paste a full narration script or generate one first.");
+            var exportOptions=YouTubeFlowRenderService.ExportOptions(Settings);
+            if(exportOptions.AddBackgroundMusic &&
+                (string.IsNullOrWhiteSpace(exportOptions.BackgroundMusicPath)||
+                 !File.Exists(exportOptions.BackgroundMusicPath)))
+                throw new FileNotFoundException("Select a valid YouTube Flow background music file or turn Music off.");
+            // Save choices before any expensive TTS / media work, and snapshot
+            // them for the current render so mid-job UI edits cannot change it.
+            await _settingsService.SaveAsync(Settings);
             var mediaSourceOrder = EnabledYouTubeFlowMediaSources();
             if (mediaSourceOrder.Length == 0)
                 throw new InvalidOperationException(
@@ -556,8 +579,8 @@ public sealed partial class MainViewModel
             Directory.CreateDirectory(Path.Combine(folder, "audio"));
             // Every choice/order has a stable distinct output. Reordering
             // providers never overwrites the old stock-only or hybrid MP4.
-            var mediaFingerprint = Convert.ToHexString(SHA256.HashData(
-                Encoding.UTF8.GetBytes("priority-v1|" + string.Join(">", mediaSourceOrder))))[..12];
+            var mediaFingerprint=YouTubeFlowRenderService.ExportFingerprint(
+                YouTubeFlowRatio,mediaSourceOrder,exportOptions);
             var output = Path.Combine(folder,
                 $"youtube-flow-sources-{mediaFingerprint}.mp4");
             YouTubeFlowOutput = output; // Open Output Folder works after a failed job.
@@ -932,8 +955,11 @@ public sealed partial class MainViewModel
                 $"{commonsPhotos.Length} Commons photographs, " +
                 $"{aiIllustrations.Length} ChatGPT illustrations, " +
                 $"{editorialCards.Length} narration cards.");
-            var sceneDurations = YouTubeFlowRenderService.PlanSceneDurations(
-                scenes, narrationSeconds);
+            var captionProject=YouTubeFlowRenderService.CreateCaptionProject(
+                YouTubeFlowTitle,YouTubeFlowRatio,YouTubeFlowScript,voiceover,scenes,exportOptions);
+            var narrationTiming=await _ffmpeg.PlanNarratedChapterAsync(
+                captionProject.Chapters[0],narrationSeconds,Settings,Log,_cts.Token);
+            var sceneDurations=narrationTiming.Scenes.Select(beat=>beat.Duration).ToArray();
             var manifest = new
             {
                 title = YouTubeFlowTitle,
@@ -941,7 +967,12 @@ public sealed partial class MainViewModel
                 provider = "Priority-ordered optional sources",
                 media_source_priority = mediaSourceOrder,
                 reviewed_screencap_count = reviewedScreencaps.Length,
-                captions = false,
+                captions = exportOptions.BurnInBoldCaptions,
+                srt_sidecar = exportOptions.GenerateCaptions,
+                background_music = exportOptions.AddBackgroundMusic,
+                music_file = exportOptions.AddBackgroundMusic?Path.GetFileName(exportOptions.BackgroundMusicPath):null,
+                music_gain = exportOptions.AddBackgroundMusic?(double?)exportOptions.BackgroundMusicVolume:null,
+                opening_sfx = exportOptions.AddSoundEffects,
                 footage_complete = true,
                 target_clip_count = targetClips,
                 matched_clip_count = clips.Count,
@@ -974,6 +1005,10 @@ public sealed partial class MainViewModel
                     local_file = c.FilePath
                 }).ToArray()
             };
+            Progress = 65;
+            Status = YouTubeFlowStatus = "FFmpeg is stitching the footage and applying selected output options...";
+            await renderer.RenderAsync(clips,voiceover,output,
+                YouTubeFlowRatio,Settings,Log,_cts.Token,scenes,captionProject,narrationTiming);
             var sourceManifestJson = JsonSerializer.Serialize(manifest,
                 new JsonSerializerOptions { WriteIndented = true });
             await File.WriteAllTextAsync(Path.Combine(folder, "stock-sources.json"),
@@ -981,10 +1016,6 @@ public sealed partial class MainViewModel
             await File.WriteAllTextAsync(Path.Combine(folder,
                 $"stock-sources-{mediaFingerprint}.json"),
                 sourceManifestJson, _cts.Token);
-            Progress = 65;
-            Status = YouTubeFlowStatus = "FFmpeg is stitching the stock footage...";
-            await renderer.RenderAsync(clips, voiceover, output,
-                YouTubeFlowRatio, Settings, Log, _cts.Token, scenes);
 
             Progress = 100;
             YouTubeFlowOutput = output;
