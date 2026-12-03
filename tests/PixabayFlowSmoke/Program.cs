@@ -33,6 +33,7 @@ try
     VerifyYouTubeTopicRelevance();
     VerifyFreshIdeaHistory();
     VerifyQwenTurboProfile();
+    VerifyYouTubeFlowFinishing();
     VerifyFluxScenePrompts();
     await VerifyTextSendConfirmationAsync();
     await VerifyPixabayNarrationTopicFiltering();
@@ -211,6 +212,60 @@ async Task VerifyTextSendConfirmationAsync()
     Check(await page.EvaluateAsync<int>("window.sent")==2,
         "An already completed exact request response must not trigger Send again.");
     Console.WriteLine("PASS: sequential text sends, idle before paste, collapsed turns, stale drafts and exact JSON recovery");
+}
+
+void VerifyYouTubeFlowFinishing()
+{
+    var settings=new ZeroVideo.App.Models.ZeroVideoSettings();
+    var options=YouTubeFlowRenderService.ExportOptions(settings);
+    Check(options.GenerateCaptions&&options.BurnInBoldCaptions&&
+        !options.AddBackgroundMusic&&!options.AddSoundEffects,
+        "YouTube Flow defaults to captions on and optional music/hook off.");
+    var sources=new[]{"YouTube","Pixabay"};
+    var initial=YouTubeFlowRenderService.ExportFingerprint("16:9",sources,options);
+    var clean=YouTubeFlowRenderService.BuildFinalMuxArgs("shots.txt","voice.wav","out.mp4",12,options);
+    Check(clean.Contains("-map 1:a:0")&&!clean.Contains("amix")&&!clean.Contains("aevalsrc"),
+        "No optional audio means original narration only.");
+    options.BurnInBoldCaptions=false;
+    Check(initial!=YouTubeFlowRenderService.ExportFingerprint("16:9",sources,options),
+        "Caption changes must produce a separate output fingerprint.");
+    options.AddSoundEffects=true;
+    var hook=YouTubeFlowRenderService.BuildFinalMuxArgs("shots.txt","voice.wav","out.mp4",12,options);
+    Check(hook.Contains("aevalsrc=")&&hook.Contains("d=0.7")&&hook.Contains("[2:a:0]")&&
+        hook.Contains("amix=inputs=2:duration=first")&&!hook.Contains("-stream_loop"),
+        "SFX only adds one short opening sound without extending narration.");
+    var music=Path.Combine(baseDir,"flow background music.wav");
+    File.WriteAllBytes(music,[1,2,3]);
+    settings.YouTubeFlowAddMusic=true;
+    settings.YouTubeFlowMusicPath=music;
+    settings.YouTubeFlowMusicDb=-20;
+    settings.YouTubeFlowSfxHook=true;
+    options=YouTubeFlowRenderService.ExportOptions(settings);
+    var both=YouTubeFlowRenderService.BuildFinalMuxArgs("shots.txt","voice.wav","out.mp4",12,options);
+    Check(both.Contains("-stream_loop -1 -i")&&both.Contains("volume=0.1")&&
+        both.Contains("[3:a:0]")&&both.Contains("amix=inputs=3:duration=first")&&
+        both.Contains("-map 0:v:0")&&both.Contains("-t 12.000"),
+        "Music and SFX mix independently, with narration as duration master and source audio muted.");
+    var musicId=YouTubeFlowRenderService.ExportFingerprint("16:9",sources,options);
+    options.BackgroundMusicVolume=0.2;
+    Check(musicId!=YouTubeFlowRenderService.ExportFingerprint("16:9",sources,options),
+        "Music gain changes must preserve earlier exports.");
+    Check(musicId!=YouTubeFlowRenderService.ExportFingerprint("9:16",sources,options),
+        "Aspect ratio and output choices must be included in fingerprint.");
+    var scenes=new[]{new PixabayFootageScene(1,"The first line is spoken.","first scene","neutral"),
+        new PixabayFootageScene(2,"The second line finishes the story.","second scene","neutral")};
+    var project=YouTubeFlowRenderService.CreateCaptionProject("Title","16:9",
+        "The first line is spoken. The second line finishes the story.","voice.wav",scenes,options);
+    var chapter=project.Chapters[0];
+    var timing=NarrationTimelineService.Plan(chapter,12,new[]{(0d,5d),(6d,12d)});
+    Check(chapter.Scenes.Count==2&&NarrationTimelineService.ScriptsMatch(chapter)&&
+        Math.Abs(timing.Scenes.Sum(b=>b.Duration)-12)<0.001&&
+        NarrationTimelineService.CaptionCues(chapter,timing).Count>0&&
+        CaptionRenderPolicy.ShouldBurn(project.Options,project.AspectRatio),
+        "YouTube Flow must reuse the original script and shared Long Form caption timeline.");
+    Check(settings.BackgroundMusicPath==""&&settings.BackgroundMusicDb==0,
+        "YouTube Flow settings must not overwrite Long Form music settings.");
+    Console.WriteLine("PASS: YouTube Flow optional captions, music, opening SFX and narration clock");
 }
 
 void VerifyQwenTurboProfile()
