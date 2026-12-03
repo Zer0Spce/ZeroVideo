@@ -30,6 +30,7 @@ try
     VerifyHistoricalVideoContextFiltering();
     await VerifyCommonsVideosInNarrationSequence();
     await VerifyUserSourcePriorityAndDisabledSources();
+    await VerifyLocalAiSource();
     VerifyYouTubeTopicRelevance();
     VerifyFreshIdeaHistory();
     VerifyQwenTurboProfile();
@@ -945,6 +946,61 @@ async Task VerifyUserSourcePriorityAndDisabledSources()
     Check(noSource.Count == 1 && noSource[0].IsStillImage,
         "Empty enabled source must fall back to a truthful local narration card.");
     Console.WriteLine("PASS: checkboxes and Up/Down source priority change actual video source order");
+}
+
+async Task VerifyLocalAiSource()
+{
+    var scene=new PixabayFootageScene(1,"A lighthouse stands above a rocky coast.","rocky coastal lighthouse","ominous");
+    var settings=new ZeroVideo.App.Models.ZeroVideoSettings
+    { LocalImageCheckpointFile=LocalImageService.FluxGgufFileName };
+    var key=YouTubeFlowVisualPromptService.LocalSceneFingerprint("Lost lighthouse","16:9",scene,settings);
+    Check(key==YouTubeFlowVisualPromptService.LocalSceneFingerprint("Lost lighthouse","16:9",scene,settings),
+        "Local image cache must be stable across resume.");
+    Check(key!=YouTubeFlowVisualPromptService.LocalSceneFingerprint("Lost lighthouse","9:16",scene,settings),
+        "Local cache must distinguish aspect ratio.");
+    settings.LocalImageCheckpointFile=LocalImageService.QwenTurboChoice;
+    Check(key!=YouTubeFlowVisualPromptService.LocalSceneFingerprint("Lost lighthouse","16:9",scene,settings),
+        "Changing local model must not reuse another model's image.");
+    var prompt=YouTubeFlowVisualPromptService.BuildLocalSceneDirection("Lost lighthouse",scene);
+    Check(prompt.Contains("rocky coastal lighthouse")&&prompt.Contains("Dark suspenseful lighting"),
+        "Local prompt must depict narration subject and mood.");
+    var local=new PixabayFlowClip(YouTubeFlowVisualPromptService.LocalSceneMediaId(key),
+        "local.png","Original illustration",scene.SearchQuery,scene.NarrationExcerpt,true,
+        "Local AI","AI-generated illustration","","Local AI");
+    var stock=new PixabayFlowClip(851,"stock.mp4","Stock",scene.SearchQuery,"lighthouse");
+    var localCalls=0;
+    var stockCalls=0;
+    Task<IReadOnlyList<PixabayFlowClip>> Local(string source,PixabayFootageScene _,int maximum,CancellationToken ct)
+    {
+        if(source!=YouTubeFlowSourceRouter.LocalImage)return Task.FromResult<IReadOnlyList<PixabayFlowClip>>([]);
+        localCalls++;
+        Check(maximum==1,"Local AI is limited to one generated still per narration scene.");
+        return Task.FromResult<IReadOnlyList<PixabayFlowClip>>([local]);
+    }
+    Task<IReadOnlyList<PixabayFlowClip>> Stock(IReadOnlyList<int> _,CancellationToken ct)
+    {
+        stockCalls++;
+        return Task.FromResult<IReadOnlyList<PixabayFlowClip>>([stock]);
+    }
+    Task<PixabayFlowClip> Card(PixabayFootageScene _,CancellationToken ct)=>
+        throw new InvalidOperationException("Unexpected fallback");
+    var localOnly=await YouTubeFlowSourceRouter.AssembleAsync([scene],3,
+        [YouTubeFlowSourceRouter.LocalImage],Stock,Local,Card,null,CancellationToken.None);
+    Check(localOnly.Count==1&&localOnly[0].MediaSource=="Local AI"&&stockCalls==0,
+        "Local-only source must render without stock requests.");
+    var mixed=await YouTubeFlowSourceRouter.AssembleAsync([scene],2,
+        [YouTubeFlowSourceRouter.LocalImage,YouTubeFlowSourceRouter.Pixabay],Stock,Local,Card,null,CancellationToken.None);
+    Check(mixed.Count==2&&mixed[0].Id==local.Id&&mixed[1].Id==stock.Id,
+        "Local priority must be honored before stock fills remaining slots.");
+    var before=localCalls;
+    var stockOnly=await YouTubeFlowSourceRouter.AssembleAsync([scene],1,
+        [YouTubeFlowSourceRouter.Pixabay],Stock,Local,Card,null,CancellationToken.None);
+    Check(stockOnly.Count==1&&localCalls==before,"Unchecked local source must never invoke GPU generation.");
+    var failed=await YouTubeFlowSourceRouter.AssembleAsync([scene],1,
+        [YouTubeFlowSourceRouter.LocalImage,YouTubeFlowSourceRouter.Pixabay],Stock,
+        (_,_,_,_)=>throw new InvalidOperationException("Model missing"),Card,null,CancellationToken.None);
+    Check(failed.Count==1&&failed[0].Id==stock.Id,"Local failure must continue to the next selected source.");
+    Console.WriteLine("PASS: optional local AI source, model-aware cache, priority, disabled mode and fallback");
 }
 
 async Task VerifyPixabayNarrationTopicFiltering()
