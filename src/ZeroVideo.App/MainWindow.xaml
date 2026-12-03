@@ -569,6 +569,12 @@
                         </DataTemplate>
                       </ItemsControl.ItemTemplate>
                     </ItemsControl>
+                    <Label Content="LOCAL AI MODEL (when enabled)" Margin="0,8,0,0"/>
+                    <ComboBox ItemsSource="{Binding LocalImageModelChoices}"
+                              SelectedItem="{Binding Settings.LocalImageCheckpointFile, Mode=TwoWay}" Margin="0,0,0,5"/>
+                    <TextBlock Text="{Binding LocalImageAvailability}" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,4"/>
+                    <TextBlock Text="Uses the model and resolution configured in Local Images. Install models there first. Local AI is optional, runs offline after setup, and follows source priority. Move it to the top for local-first illustrations. Qwen Turbo is research/evaluation only."
+                               Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,7"/>
                     <TextBlock Text="{Binding YouTubeFlowSourceStatus}"
                                Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,8,0,7"/>
                     <TextBlock Text="Cartoon episode screencap sites are not royalty-free sources. Enabling them creates a review list, not automatic scraping; only explicitly rights-reviewed screenshots you import are used."
@@ -624,7 +630,7 @@
                   <StackPanel>
                     <TextBlock Text="3. Voiceover + Video + Photos + FFmpeg" FontSize="20"
                                FontWeight="SemiBold" Margin="0,0,0,7"/>
-                    <TextBlock Text="Default priority: YouTube clips with source credits, Pixabay stock, ChatGPT illustrations, then Wikimedia videos and photos. Relevant metadata-matched YouTube sections are downloaded with yt-dlp; original audio is muted."
+                    <TextBlock Text="Default priority: YouTube clips with source credits, Pixabay stock, ChatGPT illustrations, then Wikimedia videos and photos. Optional Local AI images can be enabled and reordered. Relevant metadata-matched YouTube sections are downloaded with yt-dlp; original audio is muted."
                                Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
                     <Label Content="VOICE ENGINE" Margin="0,12,0,0"/>
                     <ComboBox Width="210" HorizontalAlignment="Left"
