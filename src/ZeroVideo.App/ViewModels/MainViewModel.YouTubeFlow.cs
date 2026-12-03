@@ -47,6 +47,9 @@ public sealed partial class MainViewModel
             "Scene/topic-matched footage; requires Pixabay API key"),
         new(YouTubeFlowSourceRouter.ChatGpt, "ChatGPT — Original Images",
             "Contextual illustrations; no franchise character lookalikes"),
+        new(YouTubeFlowSourceRouter.LocalImage, "Local AI — Image Generation",
+            "Uses the installed Local Images model; one original illustration per narration scene (offline generation)",
+            false),
         new(YouTubeFlowSourceRouter.CommonsVideo, "Wikimedia Commons — Videos",
             "Public-domain, CC0 or verified CC BY videos"),
         new(YouTubeFlowSourceRouter.CommonsPhoto, "Wikimedia Commons — Photos",
@@ -495,6 +498,15 @@ public sealed partial class MainViewModel
             // them for the current render so mid-job UI edits cannot change it.
             await _settingsService.SaveAsync(Settings);
             var mediaSourceOrder = EnabledYouTubeFlowMediaSources();
+            var localSettings=new ZeroVideoSettings
+            {
+                LocalImageCheckpointFile=Settings.LocalImageCheckpointFile,
+                LocalImageResolutionPreset=Settings.LocalImageResolutionPreset,
+                LocalImageResolutionMode=Settings.LocalImageResolutionMode
+            };
+            if(mediaSourceOrder.Contains(YouTubeFlowSourceRouter.LocalImage))
+                Log("YouTube Flow local image model: "+localSettings.LocalImageCheckpointFile+
+                    " / "+localSettings.LocalImageResolutionPreset+". Configure/install models in Local Images.");
             if (mediaSourceOrder.Length == 0)
                 throw new InvalidOperationException(
                     "Enable at least one Youtube Flow media source using the checkboxes.");
@@ -580,7 +592,9 @@ public sealed partial class MainViewModel
             // Every choice/order has a stable distinct output. Reordering
             // providers never overwrites the old stock-only or hybrid MP4.
             var mediaFingerprint=YouTubeFlowRenderService.ExportFingerprint(
-                YouTubeFlowRatio,mediaSourceOrder,exportOptions);
+                YouTubeFlowRatio,mediaSourceOrder.Contains(YouTubeFlowSourceRouter.LocalImage)
+                    ?mediaSourceOrder.Append(YouTubeFlowVisualPromptService.LocalSourceSignature(localSettings))
+                    :mediaSourceOrder,exportOptions);
             var output = Path.Combine(folder,
                 $"youtube-flow-sources-{mediaFingerprint}.mp4");
             YouTubeFlowOutput = output; // Open Output Folder works after a failed job.
@@ -740,6 +754,94 @@ public sealed partial class MainViewModel
             var aiImagesAttempted = 0;
             var mandatoryAiRescues = 0;
             var imageProviderRefusedThisProject = false;
+            var refusedScenes=new HashSet<int>();
+            var localSetupFailed=false;
+            localSettings.FfmpegPath=Settings.FfmpegPath;
+            localSettings.FfprobePath=Settings.FfprobePath;
+            async Task<PixabayFlowClip?> TryLocalImageAsync(PixabayFootageScene scene,CancellationToken cancellation)
+            {
+                if(refusedScenes.Contains(scene.SceneNumber))return null;
+                var fingerprint=YouTubeFlowVisualPromptService.LocalSceneFingerprint(
+                    YouTubeFlowTitle,YouTubeFlowRatio,scene,localSettings);
+                var destination=Path.Combine(folder,"stock-images","local",
+                    $"scene-{scene.SceneNumber:00}-{fingerprint}.png");
+                var expected=LocalImageResolutionService.ResolveOutput(
+                    YouTubeFlowRatio=="9:16",localSettings.LocalImageResolutionPreset);
+                var usable=false;
+                if(File.Exists(destination))
+                {
+                    try
+                    {
+                        await LocalImageService.VerifyPngDimensionsAsync(destination,expected,cancellation);
+                        usable=new FileInfo(destination).Length>1024;
+                    }
+                    catch(OperationCanceledException){throw;}
+                    catch(Exception){usable=false;}
+                }
+                if(!usable)
+                {
+                    if(localSetupFailed)return null;
+                    var model=localSettings.LocalImageCheckpointFile;
+                    // Check installed assets before starting a local generation job.
+                    var installed=model switch
+                    {
+                        LocalImageService.FluxGgufFileName=>_localImages.HasFluxSchnell,
+                        LocalImageService.QwenTurboChoice=>_localImages.HasQwenTurbo,
+                        LocalImageService.IllustratedFileName=>_localImages.HasIllustratedCheckpoint,
+                        LocalImageService.SdxlFileName=>_localImages.HasCheckpoint,
+                        _=>false
+                    };
+                    if(!installed)
+                    {
+                        localSetupFailed=true;
+                        Log("Local image source unavailable: selected model is not installed. Use the Local Images tab to install it. Trying other enabled sources.");
+                        return null;
+                    }
+                    Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                    using var timeout=CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+                    timeout.CancelAfter(TimeSpan.FromMinutes(15));
+                    var temporary=Path.Combine(Path.GetDirectoryName(destination)!,
+                        ".local-"+Guid.NewGuid().ToString("N")+".png");
+                    try
+                    {
+                        Status=YouTubeFlowStatus=$"Local AI: generating illustration for scene {scene.SceneNumber}/{scenes.Count}...";
+                        var direction=YouTubeFlowVisualPromptService.BuildLocalSceneDirection(YouTubeFlowTitle,scene);
+                        var query=YouTubeFlowVisualPromptService.SafeDocumentaryContext(scene.SearchQuery);
+                        await _localImages.GenerateToPathAsync(
+                            "Original documentary illustration","Documentary editorial illustration",
+                            "Documentary explainer",YouTubeFlowRatio,"Scene "+scene.SceneNumber,
+                            direction,direction,query,temporary,localSettings,Log,timeout.Token,
+                            Math.Abs(YouTubeFlowVisualPromptService.LocalSceneMediaId(fingerprint)));
+                        await LocalImageService.VerifyPngDimensionsAsync(temporary,expected,cancellation);
+                        File.Move(temporary,destination,true);
+                    }
+                    catch(OperationCanceledException) when(!cancellation.IsCancellationRequested)
+                    {
+                        Log("Local AI image generation timed out for scene "+scene.SceneNumber+". Trying the next source.");
+                        return null;
+                    }
+                    catch(OperationCanceledException){throw;}
+                    catch(LocalImageSetupException ex)
+                    {
+                        localSetupFailed=true;
+                        Log("Local image setup unavailable: "+ex.Message+". Trying other enabled sources.");
+                        return null;
+                    }
+                    catch(Exception ex)
+                    {
+                        Log("Local AI scene "+scene.SceneNumber+" unavailable: "+ex.Message);
+                        return null;
+                    }
+                    finally{if(File.Exists(temporary))File.Delete(temporary);}
+                }
+                else Log("Local AI: reusing saved scene "+scene.SceneNumber+" illustration.");
+                return new PixabayFlowClip(
+                    YouTubeFlowVisualPromptService.LocalSceneMediaId(fingerprint),destination,
+                    "Local AI-generated illustration (not archival footage)",
+                    scene.SearchQuery,scene.NarrationExcerpt,true,
+                    "ZeroVideo local AI / "+localSettings.LocalImageCheckpointFile,
+                    "AI-generated illustration","", "Local AI");
+            }
             async Task<PixabayFlowClip?> TryAiImageAsync(
                 PixabayFootageScene scene, CancellationToken cancellation,
                 bool mandatory = false)
@@ -784,6 +886,7 @@ public sealed partial class MainViewModel
                 catch (ChatGptImageRefusedException ex)
                 {
                     imageProviderRefusedThisProject = true;
+                    refusedScenes.Add(scene.SceneNumber);
                     Log($"ChatGPT refused scene {scene.SceneNumber}: {ex.Message} " +
                         "AI generation is disabled for the rest of this render; " +
                         "continuing with licensed Commons photos or a local narration card.");
@@ -811,6 +914,11 @@ public sealed partial class MainViewModel
                         Log, cancellation);
                 if (source == YouTubeFlowSourceRouter.CommonsPhoto)
                     return await commons.FindImagesAsync(scene, maximum, Log, cancellation);
+                if(source==YouTubeFlowSourceRouter.LocalImage)
+                {
+                    var local=await TryLocalImageAsync(scene,cancellation);
+                    return local is null?[]:[local];
+                }
                 if (source == YouTubeFlowSourceRouter.ChatGpt)
                 {
                     var image = await TryAiImageAsync(scene, cancellation);
@@ -939,11 +1047,12 @@ public sealed partial class MainViewModel
             {
                 var provenance = new StringBuilder(
                     "AI-GENERATED DOCUMENTARY ILLUSTRATIONS\n" +
-                    "These visuals were created with ChatGPT from the user-provided script. " +
+                    "These visuals were created with ChatGPT or local AI from the user-provided script. " +
                     "They are imaginative illustrations, NOT authentic historical or archival " +
                     "photographs and NOT recordings of real incidents.\n\n");
                 foreach (var image in aiIllustrations)
-                    provenance.AppendLine("Scene: " + image.SearchQuery)
+                    provenance.AppendLine("Provider: "+image.Attribution)
+                        .AppendLine("Scene: " + image.SearchQuery)
                         .AppendLine("File: " + image.FilePath)
                         .AppendLine("Narration: " + image.Tags)
                         .AppendLine();
@@ -953,7 +1062,8 @@ public sealed partial class MainViewModel
             Log($"YouTube Flow media: {clips.Count(c => c.MediaSource == "YouTube")} YouTube videos, {pixabayVideoClips.Length} Pixabay videos, " +
                 $"{commonsVideoClips.Length} Wikimedia Commons videos, " +
                 $"{commonsPhotos.Length} Commons photographs, " +
-                $"{aiIllustrations.Length} ChatGPT illustrations, " +
+                $"{aiIllustrations.Count(c=>c.MediaSource=="ChatGPT")} ChatGPT illustrations, " +
+                $"{aiIllustrations.Count(c=>c.MediaSource=="Local AI")} local AI illustrations, " +
                 $"{editorialCards.Length} narration cards.");
             var captionProject=YouTubeFlowRenderService.CreateCaptionProject(
                 YouTubeFlowTitle,YouTubeFlowRatio,YouTubeFlowScript,voiceover,scenes,exportOptions);
@@ -983,6 +1093,9 @@ public sealed partial class MainViewModel
                 wikimedia_photo_count = commonsPhotos.Length,
                 licensed_still_image_count = commonsPhotos.Length,
                 ai_generated_image_count = aiIllustrations.Length,
+                local_ai_image_count = aiIllustrations.Count(c=>c.MediaSource=="Local AI"),
+                local_ai_model = mediaSourceOrder.Contains(YouTubeFlowSourceRouter.LocalImage)
+                    ?localSettings.LocalImageCheckpointFile:null,
                 narration_card_count = editorialCards.Length,
                 shortfall_compensated_by_scene_duration = shotShortfall,
                 narration_seconds = narrationSeconds,
