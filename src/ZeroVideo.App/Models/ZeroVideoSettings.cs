@@ -83,6 +83,14 @@ public sealed class ZeroVideoSettings : INotifyPropertyChanged
     public bool LivePortraitFallbackToCamera { get; set; } = true;
 
 
+    // Independent YouTube Flow export settings; never mutate Long Form options.
+    public bool YouTubeFlowExportSrt { get; set; } = true;
+    public bool YouTubeFlowBurnCaptions { get; set; } = true;
+    public bool YouTubeFlowAddMusic { get; set; }
+    public string YouTubeFlowMusicPath { get; set; } = "";
+    public double YouTubeFlowMusicDb { get; set; } = -20;
+    public bool YouTubeFlowSfxHook { get; set; }
+
     public string BackgroundMusicPath { get; set; } = "";
     public double BackgroundMusicDb { get; set; } = 0;
 
