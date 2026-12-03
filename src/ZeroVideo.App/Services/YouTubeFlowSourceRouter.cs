@@ -13,13 +13,14 @@ public static class YouTubeFlowSourceRouter
     public const string CommonsVideo = "wikimedia-video";
     public const string CommonsPhoto = "wikimedia-photo";
     public const string ChatGpt = "chatgpt-image";
+    public const string LocalImage = "local-ai-image";
     public const string SpongeBob = "spongebob-captures";
     public const string AnimationScreencaps = "animation-screencaps";
     public const string Intanibase = "intanibase";
     public const string Bulbagarden = "bulbagarden";
 
     public static IReadOnlyList<string> AutomaticSources { get; } =
-        [YouTube, Pixabay, ChatGpt, CommonsVideo, CommonsPhoto];
+        [YouTube, Pixabay, ChatGpt, CommonsVideo, CommonsPhoto, LocalImage];
 
     public static bool IsReviewOnly(string source)
         => source is SpongeBob or AnimationScreencaps or Intanibase or Bulbagarden;
@@ -105,7 +106,7 @@ public static class YouTubeFlowSourceRouter
                 if (items[i].Count >= quota[i]) continue;
                 // Avoid repeated generation/downloads: a single illustration
                 // or manually reviewed frame can be held for its scene.
-                var maximum = source == ChatGpt || IsReviewOnly(source) ? 1
+                var maximum = source is ChatGpt or LocalImage || IsReviewOnly(source) ? 1
                     : source == YouTube ? quota[i] - items[i].Count : Math.Min(2, quota[i] - items[i].Count);
                 IReadOnlyList<PixabayFlowClip> found;
                 try
