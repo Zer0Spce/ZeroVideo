@@ -1265,7 +1265,8 @@ public sealed class LocalImageService
     // Short, distinct style cues keep the most important artistic instructions
     // early in SDXL's text encoding rather than burying them after a verbose
     // project title and hundreds of tokens of metadata.
-    private static string IllustratedStyleCue(string style) => style switch
+    private static string IllustratedStyleCue(string style) =>
+        YouTubeFlowVisualPromptService.LocalStyleCue(style) ?? (style switch
     {
         "Cinematic Comic Explainer" =>
             "Premium 2D cinematic graphic novel illustration, prominent expressive " +
@@ -1324,7 +1325,7 @@ public sealed class LocalImageService
             "and environment as appropriate, editorial lighting, restrained style",
         _ => "Detailed scene-specific illustration, intentional composition, " +
             "consistent style, clear subject and recognizable setting"
-    };
+    });
 
     private async Task<object> ApplyPuLidIdentityAsync(
         Dictionary<string,object> graph, RealPersonIdentity identity,
