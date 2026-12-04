@@ -843,7 +843,7 @@ public sealed partial class MainViewModel
                         var direction=YouTubeFlowVisualPromptService.BuildLocalSceneDirection(YouTubeFlowTitle,scene,localSettings.YouTubeFlowLocalImageStyle);
                         var query=YouTubeFlowVisualPromptService.SafeDocumentaryContext(scene.SearchQuery);
                         await _localImages.GenerateToPathAsync(
-                            "Original documentary illustration","Documentary editorial illustration",
+                            "Original documentary visual","Documentary scene reconstruction",
                             localSettings.YouTubeFlowLocalImageStyle,YouTubeFlowRatio,"Scene "+scene.SceneNumber,
                             direction,direction,query,temporary,localSettings,Log,timeout.Token,
                             Math.Abs(YouTubeFlowVisualPromptService.LocalSceneMediaId(fingerprint)));
