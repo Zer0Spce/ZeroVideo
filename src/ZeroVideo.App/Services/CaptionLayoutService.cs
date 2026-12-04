@@ -10,12 +10,12 @@ namespace ZeroVideo.App.Services;
 public static class CaptionLayoutService
 {
     public const int CaptionMargin = 145;
-    public const int MaximumFontSize = 76;
+    public const int MaximumFontSize = 84;
     public const int MinimumFontSize = 42;
     // Deliberately narrower than 1080-2*Margin; leaves room for outline.
     public const int TextSafeWidth = 720;
-    public const int LandscapeTextSafeWidth = 1320;
-    public const int LandscapeMaxFontSize = 68;
+    public const int LandscapeTextSafeWidth = 1440;
+    public const int LandscapeMaxFontSize = 76;
     public const int LandscapeMinFontSize = 44;
 
     private static double VisualUnits(string phrase)
@@ -63,7 +63,7 @@ public static class CaptionLayoutService
         // Keep a one-line caption when still legible. Otherwise split only
         // at a word boundary and use at most two lines.
         if(words.Count==1 ||
-           (one.FontSize>=(landscape?56:62) && one.ScaleX>=84))
+           (one.FontSize>=(landscape?68:72) && one.ScaleX>=84))
             return "{\\q2\\fs"+one.FontSize+"\\fscx"+one.ScaleX+"}"+single;
 
         var split=1;
