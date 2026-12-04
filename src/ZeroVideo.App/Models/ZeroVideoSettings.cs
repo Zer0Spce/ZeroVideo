@@ -84,6 +84,7 @@ public sealed class ZeroVideoSettings : INotifyPropertyChanged
 
 
     // Independent YouTube Flow export settings; never mutate Long Form options.
+    public string YouTubeFlowLocalImageStyle { get; set; } = "Cinematic Realistic";
     public bool YouTubeFlowExportSrt { get; set; } = true;
     public bool YouTubeFlowBurnCaptions { get; set; } = true;
     public bool YouTubeFlowAddMusic { get; set; }
