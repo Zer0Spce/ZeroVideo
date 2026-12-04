@@ -24,6 +24,6 @@ public static class CaptionRenderPolicy
         IsLandscape(aspectRatio)
             // 16:9: white, bold, shadow-free black outline, bottom-centered
             // well above the video edge with wide safe horizontal margins.
-            ? "Style: Punchy,Arial Black,66,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,5,0,2,195,195,118,1"
-            : "Style: Punchy,Arial Black,76,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,6,0,2,145,145,350,1";
+            ? "Style: Punchy,Arial Black,76,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,5,0,2,195,195,118,1"
+            : "Style: Punchy,Arial Black,84,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,6,0,2,145,145,350,1";
 }
