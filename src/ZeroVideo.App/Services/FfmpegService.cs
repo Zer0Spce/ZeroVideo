@@ -854,7 +854,7 @@ public sealed class FfmpegService(ProcessRunner runner, DependencyService depend
             assName+" (video encode only; audio copied unchanged)...");
         var args=$"-y -nostdin -i \"{sourceMp4}\" "+
             $"-vf \"ass={assName}\" "+
-            "-map 0:v:0 -map 0:a:0 -c:v libx264 -preset medium -crf 20 "+
+            "-map 0:v:0 -map 0:a:0 -c:v libx264 -preset medium -crf 17 "+
             $"-pix_fmt yuv420p -c:a copy -movflags +faststart \"{outputMp4}\"";
         var burn=await runner.RunAsync(settings.FfmpegPath,args,renderDir,ct);
         if(burn.ExitCode!=0 ||
@@ -976,6 +976,42 @@ public sealed class FfmpegService(ProcessRunner runner, DependencyService depend
         return NarrationTimelineService.Plan(chapter,seconds,speech);
     }
 
+    // Anchor captions to each measured TTS section when its source audio
+    // was retained. Visual timing remains independent of these text cues.
+    public async Task<NarrationTimelineService.ChapterTiming> AnchorFlowCaptionsAsync(
+        ProjectChapter fullChapter,NarrationTimelineService.ChapterTiming visualTiming,
+        IReadOnlyList<ProjectChapter> sections,ZeroVideoSettings settings,
+        Action<string>? log,CancellationToken ct)
+    {
+        var joined=string.Join(" ",sections.Select(x=>x.Narration));
+        var expected=NarrationTimelineService.SplitWords(fullChapter.Narration);
+        var actual=NarrationTimelineService.SplitWords(joined);
+        if(sections.Count>0 && expected.SequenceEqual(actual))
+        {
+            var measured=new List<(string Script,double Duration,IReadOnlyList<(double Start,double End)> Speech)>();
+            foreach(var section in sections)
+            {
+                ct.ThrowIfCancellationRequested();
+                if(string.IsNullOrWhiteSpace(section.AudioPath)||!File.Exists(section.AudioPath))break;
+                var seconds=await ProbeDurationAsync(section.AudioPath,settings,ct);
+                if(seconds<=0)break;
+                measured.Add((section.Narration,seconds,
+                    await DetectNarrationSpeechAsync(section,settings,seconds,log,ct)));
+            }
+            // Only trust sections that account for the combined voiceover.
+            if(measured.Count==sections.Count &&
+               Math.Abs(measured.Sum(x=>x.Duration)-visualTiming.Duration)<=Math.Max(0.4,visualTiming.Duration*0.005))
+            {
+                log?.Invoke($"Captions: anchored to {measured.Count} actual TTS sections; phrase timing within each section is estimated.");
+                return visualTiming with { ExplicitCaptionCues=NarrationTimelineService.JoinSectionCaptionCues(measured,visualTiming.Duration) };
+            }
+        }
+        log?.Invoke("Captions: no verified TTS section manifest; using continuous pause-aware estimates from the saved voiceover.");
+        return visualTiming with { ExplicitCaptionCues=NarrationTimelineService.SectionCaptionCues(
+            fullChapter.Narration,visualTiming.Duration,
+            visualTiming.Speech.Select(x=>(x.Start,x.End)).ToArray()) };
+    }
+
     public async Task ApplyYouTubeFlowCaptionsAsync(VideoProject project,
         NarrationTimelineService.ChapterTiming timing,string videoPath,string srtPath,
         string renderDir,ZeroVideoSettings settings,Action<string>? log,CancellationToken ct)
@@ -1071,14 +1107,13 @@ public sealed class FfmpegService(ProcessRunner runner, DependencyService depend
         {
             var chapter=project.Chapters[chapterIndex];
             var timing=timelines[chapterIndex];
-            var spoken=NarrationTimelineService.SpokenSceneWords(chapter);
-            for(var i=0;i<chapter.Scenes.Count;i++)
+            foreach(var cue in NarrationTimelineService.CaptionCues(chapter,timing))
             {
-                var beat=timing.Scenes[i];
+                ct.ThrowIfCancellationRequested();
                 sb.AppendLine(index++.ToString())
-                  .AppendLine($"{Timestamp(chapterOffset+beat.Start)} --> " +
-                    $"{Timestamp(chapterOffset+beat.End)}")
-                  .AppendLine(string.Join(" ",spoken[i]).Trim())
+                  .AppendLine($"{Timestamp(chapterOffset+cue.Time.Start)} --> " +
+                    $"{Timestamp(chapterOffset+cue.Time.End)}")
+                  .AppendLine(string.Join(" ",cue.Words).Trim())
                   .AppendLine();
             }
             chapterOffset+=timing.Duration;
