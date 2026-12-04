@@ -572,6 +572,11 @@
                     <Label Content="LOCAL AI MODEL (when enabled)" Margin="0,8,0,0"/>
                     <ComboBox ItemsSource="{Binding LocalImageModelChoices}"
                               SelectedItem="{Binding Settings.LocalImageCheckpointFile, Mode=TwoWay}" Margin="0,0,0,5"/>
+                    <Label Content="LOCAL AI VISUAL STYLE" Margin="0,8,0,0"/>
+                    <ComboBox ItemsSource="{Binding YouTubeFlowLocalImageStyles}"
+                              SelectedItem="{Binding Settings.YouTubeFlowLocalImageStyle, Mode=TwoWay}" Margin="0,0,0,5"/>
+                    <TextBlock Text="Cinematic Realistic is the default. Choose a different style to regenerate local images; existing cached images are retained."
+                               Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,5"/>
                     <TextBlock Text="{Binding LocalImageAvailability}" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,4"/>
                     <TextBlock Text="Uses the model and resolution configured in Local Images. Install models there first. Local AI is optional, runs offline after setup, and follows source priority. Move it to the top for local-first illustrations. Qwen Turbo is research/evaluation only."
                                Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,7"/>
@@ -656,7 +661,7 @@
                               ToolTip="Same bold white, outlined, pause-aware captions as Long Form Automation. Adds a video encoding pass."/>
                     <CheckBox Content="Export .SRT captions (optional sidecar)"
                               IsChecked="{Binding Settings.YouTubeFlowExportSrt, Mode=TwoWay}" Margin="0,4,0,4"/>
-                    <TextBlock Text="Captions follow the original spoken script and detected voice pauses. Both 16:9 and 9:16 are supported."
+                    <TextBlock Text="Larger full-phrase captions follow measured TTS sections and detected voice pauses where available. Timing within sections is approximate. Both 16:9 and 9:16 are supported."
                                Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,3,0,9"/>
                     <CheckBox Content="Enable custom background music"
                               IsChecked="{Binding Settings.YouTubeFlowAddMusic, Mode=TwoWay}" Margin="0,4,0,4"/>
