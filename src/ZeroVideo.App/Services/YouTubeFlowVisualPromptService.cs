@@ -93,7 +93,25 @@ Exactly ONE finished original illustration. No explanation.
 
     // Keep local generation on the same editorial/non-franchise policy as
     // ChatGPT, but use a compact visual description for FLUX Schnell.
-    public static string BuildLocalSceneDirection(string title,PixabayFootageScene scene)
+    public static IReadOnlyList<string> LocalStyles { get; } =
+        ["Cinematic Realistic","Photorealistic","History documentary","Mystery / investigation",
+         "Cartoon explainer","Cinematic Comic Explainer","Hand-drawn explainer",
+         "Watercolor illustration","3D cinematic render","Science explainer"];
+
+    public static string ResolveLocalStyle(string? style) =>
+        style is not null && LocalStyles.Contains(style)?style:"Cinematic Realistic";
+
+    public static string? LocalStyleCue(string style) => style switch
+    {
+        "Cinematic Realistic" => "Photorealistic cinematic reconstruction, natural materials and textures, realistic light and camera depth, live-action film still, not cartoon or illustration.",
+        "Photorealistic" => "Natural realistic photographic appearance, accurate physical details, real-world materials, optical depth, no drawn outlines or cel shading.",
+        "Watercolor illustration" => "Fine watercolor painting, translucent pigment washes and textured watercolor paper, natural composition.",
+        "3D cinematic render" => "Cinematic three-dimensional visualization, physically based materials, sculptural depth and realistic lighting.",
+        _ => null
+    };
+
+    public static string BuildLocalSceneDirection(string title,PixabayFootageScene scene,
+        string style="Cinematic Realistic")
     {
         var protectedTopic=IsCartoonTopic(title);
         var query=SafeDocumentaryContext(scene.SearchQuery);
@@ -108,7 +126,10 @@ Exactly ONE finished original illustration. No explanation.
             "calm"=>"Peaceful natural lighting",
             _=>"Natural documentary lighting"
         };
-        return $"Single original editorial illustration of {query}. Specific context: {excerpt}. "+
+        style=ResolveLocalStyle(style);
+        var realistic=style is "Cinematic Realistic" or "Photorealistic" or "History documentary";
+        var medium=realistic?"realistic cinematic reconstruction":"original visual";
+        return $"Single {medium} of {query}. {LocalStyleCue(style)??style}. Specific context: {excerpt}. "+
             $"{mood}. One clear subject and coherent environment. "+
             (protectedTopic?"Real-world non-franchise context, unbranded objects, no recognizable cartoon characters or official episode artwork. ":
                 "Illustrative reconstruction, not an authentic historical photograph. ")+
@@ -116,8 +137,9 @@ Exactly ONE finished original illustration. No explanation.
     }
 
     public static string LocalSourceSignature(ZeroVideo.App.Models.ZeroVideoSettings settings) =>
-        string.Join("|","local-scene-v1",settings.LocalImageCheckpointFile,
-            settings.LocalImageResolutionPreset,settings.LocalImageResolutionMode);
+        string.Join("|","local-scene-v2",settings.LocalImageCheckpointFile,
+            settings.LocalImageResolutionPreset,settings.LocalImageResolutionMode,
+            ResolveLocalStyle(settings.YouTubeFlowLocalImageStyle));
 
     public static string LocalSceneFingerprint(string title,string ratio,PixabayFootageScene scene,
         ZeroVideo.App.Models.ZeroVideoSettings settings) =>
