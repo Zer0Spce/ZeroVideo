@@ -76,6 +76,7 @@ public sealed partial class MainViewModel
     public ICommand MoveYouTubeFlowSourceDownCommand { get; private set; } = null!;
     public ICommand OpenYouTubeFlowScreencapFolderCommand { get; private set; } = null!;
 
+    public IReadOnlyList<string> YouTubeFlowLocalImageStyles => YouTubeFlowVisualPromptService.LocalStyles;
     public ObservableCollection<int> YouTubeFlowIdeaCounts { get; } = [3, 6, 10];
     public ObservableCollection<int> YouTubeFlowDurations { get; } = [1, 3, 5, 10, 15];
     public ObservableCollection<VideoIdea> YouTubeFlowIdeas { get; } = [];
@@ -502,7 +503,8 @@ public sealed partial class MainViewModel
             {
                 LocalImageCheckpointFile=Settings.LocalImageCheckpointFile,
                 LocalImageResolutionPreset=Settings.LocalImageResolutionPreset,
-                LocalImageResolutionMode=Settings.LocalImageResolutionMode
+                LocalImageResolutionMode=Settings.LocalImageResolutionMode,
+                YouTubeFlowLocalImageStyle=YouTubeFlowVisualPromptService.ResolveLocalStyle(Settings.YouTubeFlowLocalImageStyle)
             };
             if(mediaSourceOrder.Contains(YouTubeFlowSourceRouter.LocalImage))
                 Log("YouTube Flow local image model: "+localSettings.LocalImageCheckpointFile+
@@ -621,6 +623,8 @@ public sealed partial class MainViewModel
             Progress = 10;
             var renderer = new YouTubeFlowRenderService(_runner, _ffmpeg);
             var voiceover = Path.Combine(folder, "audio", "voiceover.wav");
+            var sectionManifest=Path.Combine(folder,"audio","caption-sections-v1.json");
+            var captionSections=new List<ProjectChapter>();
             var reuseVoiceover = false;
             if (File.Exists(voiceover))
             {
@@ -630,6 +634,27 @@ public sealed partial class MainViewModel
                         voiceover, Settings, "YouTube Flow saved voiceover",
                         YouTubeFlowScript, Log, _cts.Token);
                     reuseVoiceover = true;
+                    // Only restore section metadata written for this exact
+                    // combined WAV, never guess which old TTS parts were used.
+                    try
+                    {
+                        if(File.Exists(sectionManifest))
+                        {
+                            var saved=JsonSerializer.Deserialize<FlowCaptionSections>(
+                                await File.ReadAllTextAsync(sectionManifest,_cts.Token));
+                            var info=new FileInfo(voiceover);
+                            if(saved is not null && saved.VoiceBytes==info.Length &&
+                               saved.VoiceTicks==info.LastWriteTimeUtc.Ticks &&
+                               saved.Parts.All(p=>Path.GetFileName(p.FileName)==p.FileName))
+                                captionSections=saved.Parts.Select((p,i)=>new ProjectChapter
+                                {
+                                    Number=i+1,Narration=p.Script,
+                                    AudioPath=Path.Combine(folder,"audio",p.FileName)
+                                }).ToList();
+                        }
+                    }
+                    catch(Exception ex) when(ex is not OperationCanceledException)
+                    { Log("Caption section metadata unavailable: "+ex.Message); }
                     Log("YouTube Flow: reusing the already-complete voiceover from this project.");
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
@@ -683,6 +708,7 @@ public sealed partial class MainViewModel
                         generated, Settings, $"YouTube Flow part {index + 1}",
                         chapter.Narration, Log, _cts.Token);
                 narrationFiles.Add(generated);
+                chapter.AudioPath=generated;
             }
             _ = await renderer.CombineNarrationAsync(
                 narrationFiles, voiceover,
@@ -690,6 +716,15 @@ public sealed partial class MainViewModel
             await _ffmpeg.ValidateNarrationAudioAsync(
                 voiceover, Settings, "YouTube Flow complete voiceover",
                 YouTubeFlowScript, Log, _cts.Token);
+            captionSections=chapters;
+            var voiceInfo=new FileInfo(voiceover);
+            if(chapters.All(c=>!string.IsNullOrWhiteSpace(c.AudioPath) &&
+                string.Equals(Path.GetFullPath(Path.GetDirectoryName(c.AudioPath)!),Path.GetFullPath(Path.Combine(folder,"audio")),StringComparison.OrdinalIgnoreCase)))
+            {
+                var metadata=new FlowCaptionSections(voiceInfo.Length,voiceInfo.LastWriteTimeUtc.Ticks,
+                    chapters.Select(c=>new FlowCaptionPart(c.Narration,Path.GetFileName(c.AudioPath)!)).ToArray());
+                await File.WriteAllTextAsync(sectionManifest,JsonSerializer.Serialize(metadata),_cts.Token);
+            }
             }
             // Scale footage to the real narration duration, not merely the
             // duration dropdown (a hand-edited script can be shorter/longer).
@@ -805,11 +840,11 @@ public sealed partial class MainViewModel
                     try
                     {
                         Status=YouTubeFlowStatus=$"Local AI: generating illustration for scene {scene.SceneNumber}/{scenes.Count}...";
-                        var direction=YouTubeFlowVisualPromptService.BuildLocalSceneDirection(YouTubeFlowTitle,scene);
+                        var direction=YouTubeFlowVisualPromptService.BuildLocalSceneDirection(YouTubeFlowTitle,scene,localSettings.YouTubeFlowLocalImageStyle);
                         var query=YouTubeFlowVisualPromptService.SafeDocumentaryContext(scene.SearchQuery);
                         await _localImages.GenerateToPathAsync(
                             "Original documentary illustration","Documentary editorial illustration",
-                            "Documentary explainer",YouTubeFlowRatio,"Scene "+scene.SceneNumber,
+                            localSettings.YouTubeFlowLocalImageStyle,YouTubeFlowRatio,"Scene "+scene.SceneNumber,
                             direction,direction,query,temporary,localSettings,Log,timeout.Token,
                             Math.Abs(YouTubeFlowVisualPromptService.LocalSceneMediaId(fingerprint)));
                         await LocalImageService.VerifyPngDimensionsAsync(temporary,expected,cancellation);
@@ -1069,6 +1104,9 @@ public sealed partial class MainViewModel
                 YouTubeFlowTitle,YouTubeFlowRatio,YouTubeFlowScript,voiceover,scenes,exportOptions);
             var narrationTiming=await _ffmpeg.PlanNarratedChapterAsync(
                 captionProject.Chapters[0],narrationSeconds,Settings,Log,_cts.Token);
+            if(exportOptions.GenerateCaptions||exportOptions.BurnInBoldCaptions)
+                narrationTiming=await _ffmpeg.AnchorFlowCaptionsAsync(captionProject.Chapters[0],
+                    narrationTiming,captionSections,Settings,Log,_cts.Token);
             var sceneDurations=narrationTiming.Scenes.Select(beat=>beat.Duration).ToArray();
             var manifest = new
             {
@@ -1096,6 +1134,8 @@ public sealed partial class MainViewModel
                 local_ai_image_count = aiIllustrations.Count(c=>c.MediaSource=="Local AI"),
                 local_ai_model = mediaSourceOrder.Contains(YouTubeFlowSourceRouter.LocalImage)
                     ?localSettings.LocalImageCheckpointFile:null,
+                local_ai_style = mediaSourceOrder.Contains(YouTubeFlowSourceRouter.LocalImage)
+                    ?localSettings.YouTubeFlowLocalImageStyle:null,
                 narration_card_count = editorialCards.Length,
                 shortfall_compensated_by_scene_duration = shotShortfall,
                 narration_seconds = narrationSeconds,
@@ -1307,9 +1347,12 @@ public sealed partial class MainViewModel
         return segments;
     }
 
+    private sealed record FlowCaptionPart(string Script,string FileName);
+    private sealed record FlowCaptionSections(long VoiceBytes,long VoiceTicks,FlowCaptionPart[] Parts);
+
     private static List<string> SplitYouTubeFlowNarration(string script)
     {
-        const int maxCharacters = 1700;
+        const int maxCharacters = 900; // shorter measured TTS sections limit caption drift
         var chunks = new List<string>();
         var current = new StringBuilder();
         var sentences = Regex.Split(script.Trim(), @"(?<=[.!?])\s+|\r?\n+");
