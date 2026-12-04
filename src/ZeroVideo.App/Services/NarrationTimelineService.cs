@@ -18,7 +18,8 @@ public static class NarrationTimelineService
     }
 
     public sealed record ChapterTiming(double Duration, IReadOnlyList<Beat> Scenes,
-        IReadOnlyList<Beat> Speech);
+        IReadOnlyList<Beat> Speech,
+        IReadOnlyList<(Beat Time,List<string> Words)>? ExplicitCaptionCues=null);
 
     private static readonly Regex Words = new(
         @"[\p{L}\p{N}]+(?:['’\-][\p{L}\p{N}]+)*[.!?,;:]?",
@@ -179,13 +180,13 @@ public static class NarrationTimelineService
         foreach(var word in words)
         {
             var proposed=current.Sum(x=>x.Length)+current.Count+word.Length;
-            if(current.Count>0&&(current.Count>=3 || proposed>17))
+            if(current.Count>0&&(current.Count>=6 || proposed>34))
             {
                 groups.Add(current);
                 current=[];
             }
             current.Add(word);
-            if(Regex.IsMatch(word,@"[.!?;:]$"))
+            if(Regex.IsMatch(word,@"[.!?;:]$") || (current.Count>=4 && word.EndsWith(',')))
             {
                 groups.Add(current);
                 current=[];
@@ -195,9 +196,56 @@ public static class NarrationTimelineService
         return groups;
     }
 
+    // Caption-only timing uses actual TTS section boundaries instead of
+    // resetting timing at approximate stock-video scene cuts.
+    public static List<(Beat Time,List<string> Words)> SectionCaptionCues(
+        string script,double duration,IReadOnlyList<(double Start,double End)> speechWindows)
+    {
+        var speech=SanitizeSpeech(speechWindows,duration);
+        var groups=GroupCaptionWords(SplitWords(script));
+        var total=groups.Sum(g=>g.Sum(WordWeight));
+        var completed=0d;
+        var last=0d;
+        var result=new List<(Beat,List<string>)>();
+        for(var i=0;i<groups.Count;i++)
+        {
+            var group=groups[i];
+            var from=Math.Max(last,SpeechPosition(speech,completed/total)-0.15);
+            completed+=group.Sum(WordWeight);
+            var end=SpeechPosition(speech,completed/total);
+            // Keep the whole phrase visible until the next phrase begins,
+            // but do not linger past the last detected speech in a section.
+            var to=Math.Min(duration,i==groups.Count-1?end:Math.Max(from,end-0.15));
+            if(to<=from)continue;
+            result.Add((new Beat(from,to),group));
+            last=to;
+        }
+        return result;
+    }
+
+    public static List<(Beat Time,List<string> Words)> JoinSectionCaptionCues(
+        IReadOnlyList<(string Script,double Duration,IReadOnlyList<(double Start,double End)> Speech)> sections,
+        double mergedDuration)
+    {
+        var total=sections.Sum(x=>x.Duration);
+        if(total<=0||mergedDuration<=0)return [];
+        var scale=mergedDuration/total;
+        var offset=0d;
+        var result=new List<(Beat,List<string>)>();
+        foreach(var section in sections)
+        {
+            foreach(var cue in SectionCaptionCues(section.Script,section.Duration,section.Speech))
+                result.Add((new Beat(Math.Min(mergedDuration,(offset+cue.Time.Start)*scale),
+                    Math.Min(mergedDuration,(offset+cue.Time.End)*scale)),cue.Words));
+            offset+=section.Duration;
+        }
+        return result;
+    }
+
     public static List<(Beat Time,List<string> Words)> CaptionCues(
         ProjectChapter chapter,ChapterTiming timing)
     {
+        if(timing.ExplicitCaptionCues is not null)return timing.ExplicitCaptionCues.ToList();
         var scenes=SpokenSceneWords(chapter);
         var cues=new List<(Beat,List<string>)>();
         var last=0.0;
@@ -216,8 +264,9 @@ public static class NarrationTimelineService
                 var to=SpeechPosition(speech,completed/total);
                 // Never spill text into an adjacent scene or overlap the
                 // preceding caption after centisecond ASS rounding.
-                from=Math.Max(Math.Max(scene.Start,last),from);
-                to=Math.Min(scene.End,to);
+                // A small reading lead, bounded by the scene and previous cue.
+                from=Math.Max(Math.Max(scene.Start,last),from-0.15);
+                to=Math.Min(scene.End,Math.Max(from+0.11,to-0.15));
                 if(to-from<0.11)
                 {
                     to=Math.Min(scene.End,from+0.11);
