@@ -31,6 +31,7 @@ try
     await VerifyCommonsVideosInNarrationSequence();
     await VerifyUserSourcePriorityAndDisabledSources();
     await VerifyLocalAiSource();
+    VerifyPhraseCaptionsAndStyles();
     VerifyYouTubeTopicRelevance();
     VerifyFreshIdeaHistory();
     VerifyQwenTurboProfile();
@@ -946,6 +947,46 @@ async Task VerifyUserSourcePriorityAndDisabledSources()
     Check(noSource.Count == 1 && noSource[0].IsStillImage,
         "Empty enabled source must fall back to a truthful local narration card.");
     Console.WriteLine("PASS: checkboxes and Up/Down source priority change actual video source order");
+}
+
+void VerifyPhraseCaptionsAndStyles()
+{
+    var script="The door opened slowly as the lights went out.";
+    var words=NarrationTimelineService.SplitWords(script);
+    var groups=NarrationTimelineService.GroupCaptionWords(words);
+    Check(groups.Any(g=>g.Count>=4)&&groups.SelectMany(g=>g).SequenceEqual(words),
+        "Captions show readable phrases without dropping or reordering narration words.");
+    var sections=new (string Script,double Duration,IReadOnlyList<(double Start,double End)> Speech)[]
+    {
+        (script,10,new[]{(0.2d,9.8d)}),
+        ("The next chapter begins now.",2,new[]{(0.1d,1.95d)})
+    };
+    var cues=NarrationTimelineService.JoinSectionCaptionCues(sections,12);
+    Check(cues.Any(c=>c.Time.Start>=9.99&&c.Words.Contains("next")) &&
+        cues.All(c=>c.Time.Start>=0&&c.Time.End<=12&&c.Time.Duration>0)&&
+        cues.Zip(cues.Skip(1)).All(p=>p.First.Time.End<=p.Second.Time.Start+0.00001),
+        "A short second TTS section starts at its measured boundary rather than global word-rate estimate.");
+    Check(cues.SelectMany(c=>c.Words).SequenceEqual(
+        NarrationTimelineService.SplitWords(script+" The next chapter begins now.")),
+        "Anchored cues preserve the entire narration.");
+    Check(CaptionLayoutService.LandscapeMaxFontSize==76&&CaptionLayoutService.MaximumFontSize==84&&
+        groups.All(g=>CaptionLayoutService.FitsInsideSafeWidth(g,true)&&CaptionLayoutService.FitsInsideSafeWidth(g,false)),
+        "Larger captions still fit both aspect ratios.");
+    var settings=new ZeroVideo.App.Models.ZeroVideoSettings();
+    var scene=new PixabayFootageScene(1,"The lighthouse stood on a rocky cliff.","rocky lighthouse","neutral");
+    var first=YouTubeFlowVisualPromptService.LocalSceneFingerprint("Lighthouse","16:9",scene,settings);
+    var realistic=YouTubeFlowVisualPromptService.BuildLocalSceneDirection("Lighthouse",scene,settings.YouTubeFlowLocalImageStyle);
+    Check(realistic.Contains("Photorealistic cinematic reconstruction"),
+        "Default style must request a realistic scene.");
+    settings.YouTubeFlowLocalImageStyle="Cartoon explainer";
+    var cartoon=YouTubeFlowVisualPromptService.BuildLocalSceneDirection("Lighthouse",scene,settings.YouTubeFlowLocalImageStyle);
+    Check(cartoon.Contains("Cartoon explainer")&&!cartoon.Contains("Photorealistic cinematic reconstruction")&&
+        first!=YouTubeFlowVisualPromptService.LocalSceneFingerprint("Lighthouse","16:9",scene,settings),
+        "Selecting another style changes both prompts and cache identity.");
+    Check(LocalImageService.BuildFluxScenePrompt("","rocky lighthouse","lighthouse","Photorealistic",false)
+        .Contains("Natural realistic photographic appearance"),
+        "Realistic style reaches FLUX's actual generation prompt.");
+    Console.WriteLine("PASS: larger phrase captions, measured TTS anchors and local visual styles");
 }
 
 async Task VerifyLocalAiSource()
