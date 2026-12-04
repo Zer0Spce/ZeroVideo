@@ -81,7 +81,7 @@ public sealed class YouTubeFlowRenderService(ProcessRunner runner, FfmpegService
             throw new InvalidDataException("Choose a background music file.")):null;
         if(music is not null&&!music.Exists)
             throw new FileNotFoundException("Selected YouTube Flow background music is missing.",music.FullName);
-        var key=string.Join("|","flow-finish-v1",ratio,string.Join(">",sources),
+        var key=string.Join("|","flow-finish-v2-phrase-captions",ratio,string.Join(">",sources),
             options.GenerateCaptions,options.BurnInBoldCaptions,options.AddBackgroundMusic,
             options.AddSoundEffects,music?.FullName??"",
             music?.Length.ToString(CultureInfo.InvariantCulture)??"",
