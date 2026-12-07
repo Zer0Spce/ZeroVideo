@@ -404,11 +404,6 @@ public sealed partial class MainViewModel
 
     private string YouTubeFlowPublishingFolder()
     {
-        if (_youTubeFlowQueueFolder is not null)
-        {
-            Directory.CreateDirectory(_youTubeFlowQueueFolder);
-            return _youTubeFlowQueueFolder;
-        }
         if (!string.IsNullOrWhiteSpace(YouTubeFlowOutput))
         {
             var existing = Path.GetDirectoryName(YouTubeFlowOutput);
