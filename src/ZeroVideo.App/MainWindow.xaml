@@ -602,6 +602,24 @@
                 </Border>
               </StackPanel>
               <StackPanel Grid.Column="2">
+                <Border Style="{StaticResource CardBorder}" Margin="0,0,0,14">
+                  <StackPanel>
+                    <TextBlock Text="Video Queue — One Click" FontSize="20" FontWeight="SemiBold" Margin="0,0,0,7"/>
+                    <TextBlock Text="Paste one title per line. Uses the existing duration, voice, media sources, captions, music and render settings. Finishes each video before starting the next; numbered folders preserve the pasted order. Clipchamp may require one initial voice confirmation."
+                               Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
+                    <TextBox Text="{Binding YouTubeFlowQueueTitles, UpdateSourceTrigger=PropertyChanged}"
+                             AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
+                             MinHeight="110" MaxHeight="260" Margin="0,8,0,8"/>
+                    <Button Content="Start Video Queue" Style="{StaticResource PrimaryButton}"
+                            Command="{Binding StartYouTubeFlowQueueCommand}" HorizontalAlignment="Left" Margin="0,0,0,6"/>
+                    <TextBlock Text="{Binding YouTubeFlowQueueStatus}" Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
+                    <ListBox ItemsSource="{Binding YouTubeFlowQueueResults}" MaxHeight="220" Margin="0,6,0,0">
+                      <ListBox.ItemTemplate>
+                        <DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap"/></DataTemplate>
+                      </ListBox.ItemTemplate>
+                    </ListBox>
+                  </StackPanel>
+                </Border>
                 <Border Style="{StaticResource CardBorder}">
                   <StackPanel>
                     <TextBlock Text="2. Script Generator / Editor" FontSize="20"
@@ -701,35 +719,7 @@
                 </Border>
                 <Border Style="{StaticResource CardBorder}" Margin="0,14,0,0">
                   <StackPanel>
-                    <TextBlock Text="4. YouTube SEO Pack" FontSize="20"
-                               FontWeight="SemiBold" Margin="0,0,0,7"/>
-                    <TextBlock Text="Generate accurate, editable YouTube publishing metadata from the actual video title and narration. Saves JSON and copy-ready text beside your project."
-                               Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
-                    <Button Content="Generate Full SEO Pack" Command="{Binding GenerateYouTubeFlowSeoCommand}"
-                            Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left"
-                            Margin="0,12,0,6"/>
-                    <TextBlock Text="{Binding YouTubeFlowSeoStatus}" TextWrapping="Wrap"
-                               Foreground="{StaticResource Muted}" Margin="0,5,0,8"/>
-                    <Label Content="YOUTUBE SEO TITLE (maximum 100 characters)"/>
-                    <TextBox Text="{Binding YouTubeFlowSeoTitle, UpdateSourceTrigger=PropertyChanged}"/>
-                    <Label Content="YOUTUBE DESCRIPTION" Margin="0,9,0,0"/>
-                    <TextBox Text="{Binding YouTubeFlowSeoDescription, UpdateSourceTrigger=PropertyChanged}"
-                             AcceptsReturn="True" TextWrapping="Wrap" MinHeight="150"
-                             VerticalScrollBarVisibility="Auto"/>
-                    <Label Content="SEARCH TAGS (comma-separated)" Margin="0,9,0,0"/>
-                    <TextBox Text="{Binding YouTubeFlowSeoTags, UpdateSourceTrigger=PropertyChanged}"
-                             TextWrapping="Wrap" MinHeight="60"/>
-                    <Label Content="HASHTAGS" Margin="0,9,0,0"/>
-                    <TextBox Text="{Binding YouTubeFlowSeoHashtags, UpdateSourceTrigger=PropertyChanged}"
-                             TextWrapping="Wrap"/>
-                    <Label Content="OPTIONAL PINNED COMMENT" Margin="0,9,0,0"/>
-                    <TextBox Text="{Binding YouTubeFlowPinnedComment, UpdateSourceTrigger=PropertyChanged}"
-                             TextWrapping="Wrap"/>
-                  </StackPanel>
-                </Border>
-                <Border Style="{StaticResource CardBorder}" Margin="0,14,0,0">
-                  <StackPanel>
-                    <TextBlock Text="5. YouTube Thumbnail" FontSize="20"
+                    <TextBlock Text="4. YouTube Thumbnail" FontSize="20"
                                FontWeight="SemiBold" Margin="0,0,0,7"/>
                     <TextBlock Text="Create three script-specific concepts or generate an original 16:9 editorial thumbnail. Cartoon controversies get subject-focused illustrated art instead of generic scenery. Generated art is not official episode imagery."
                                Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
@@ -762,6 +752,43 @@
             </Grid>
           </ScrollViewer>
         </DockPanel>
+      </TabItem>
+
+      <TabItem Header="YouTube SEO Pack">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <StackPanel Margin="0,12,0,12">
+                <Border Style="{StaticResource CardBorder}" Margin="0,14,0,0">
+                  <StackPanel>
+                    <TextBlock Text="YouTube SEO Pack — Winner Mode" FontSize="20"
+                               FontWeight="SemiBold" Margin="0,0,0,7"/>
+                    <TextBlock Text="Paste a video title. Generate a high-CTR, accurate title, description, search tags, hashtags and pinned comment. No script or thumbnail required. Saves JSON and copy-ready text in a separate SEO folder."
+                               Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
+                    <Label Content="INPUT VIDEO TITLE" Margin="0,10,0,0"/>
+                    <TextBox Text="{Binding YouTubeFlowSeoInputTitle, UpdateSourceTrigger=PropertyChanged}"/>
+                    <Button Content="Generate Winner SEO Pack" Command="{Binding GenerateYouTubeFlowSeoCommand}"
+                            Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left"
+                            Margin="0,12,0,6"/>
+                    <TextBlock Text="{Binding YouTubeFlowSeoStatus}" TextWrapping="Wrap"
+                               Foreground="{StaticResource Muted}" Margin="0,5,0,8"/>
+                    <Label Content="YOUTUBE SEO TITLE (maximum 100 characters)"/>
+                    <TextBox Text="{Binding YouTubeFlowSeoTitle, UpdateSourceTrigger=PropertyChanged}"/>
+                    <Label Content="YOUTUBE DESCRIPTION" Margin="0,9,0,0"/>
+                    <TextBox Text="{Binding YouTubeFlowSeoDescription, UpdateSourceTrigger=PropertyChanged}"
+                             AcceptsReturn="True" TextWrapping="Wrap" MinHeight="150"
+                             VerticalScrollBarVisibility="Auto"/>
+                    <Label Content="SEARCH TAGS (comma-separated)" Margin="0,9,0,0"/>
+                    <TextBox Text="{Binding YouTubeFlowSeoTags, UpdateSourceTrigger=PropertyChanged}"
+                             TextWrapping="Wrap" MinHeight="60"/>
+                    <Label Content="HASHTAGS" Margin="0,9,0,0"/>
+                    <TextBox Text="{Binding YouTubeFlowSeoHashtags, UpdateSourceTrigger=PropertyChanged}"
+                             TextWrapping="Wrap"/>
+                    <Label Content="OPTIONAL PINNED COMMENT" Margin="0,9,0,0"/>
+                    <TextBox Text="{Binding YouTubeFlowPinnedComment, UpdateSourceTrigger=PropertyChanged}"
+                             TextWrapping="Wrap"/>
+                  </StackPanel>
+                </Border>
+          </StackPanel>
+        </ScrollViewer>
       </TabItem>
 
       <TabItem Header="MovieClipper">
