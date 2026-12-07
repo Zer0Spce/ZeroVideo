@@ -94,6 +94,7 @@ public sealed partial class MainViewModel
     public string YouTubeFlowRatio { get => _youTubeFlowRatio; set => Set(ref _youTubeFlowRatio, value); }
     public string YouTubeFlowStatus { get => _youTubeFlowStatus; private set => Set(ref _youTubeFlowStatus, value); }
     public string YouTubeFlowOutput { get => _youTubeFlowOutput; private set => Set(ref _youTubeFlowOutput, value); }
+    public bool YouTubeFlowManualInputEnabled => _youTubeFlowQueueFolder is null;
     public string YouTubeFlowQueueTitles { get => _youTubeFlowQueueTitles; set => Set(ref _youTubeFlowQueueTitles, value); }
     public string YouTubeFlowQueueStatus { get => _youTubeFlowQueueStatus; private set => Set(ref _youTubeFlowQueueStatus, value); }
     public ObservableCollection<string> YouTubeFlowQueueResults { get; } = [];
@@ -144,7 +145,7 @@ public sealed partial class MainViewModel
             RunManagedJobAsync("YouTube Flow — Ideas", GenerateYouTubeFlowIdeasAsync));
         UseYouTubeFlowIdeaCommand = new RelayCommand(() =>
         {
-            if (YouTubeFlowSelectedIdea is null) return;
+            if (YouTubeFlowSelectedIdea is null || !YouTubeFlowManualInputEnabled) return;
             YouTubeFlowTitle = YouTubeFlowSelectedIdea.Title;
             YouTubeFlowStatus = "Idea selected. Generate a script or paste your own.";
         });
@@ -321,6 +322,7 @@ public sealed partial class MainViewModel
                 _cts.Token.ThrowIfCancellationRequested();
                 var title = titles[index];
                 _youTubeFlowQueueFolder = YouTubeFlowQueuePolicy.ItemFolder(batchRoot, index + 1, title);
+                Raise(nameof(YouTubeFlowManualInputEnabled));
                 YouTubeFlowTitle = title;
                 YouTubeFlowScript = "";
                 YouTubeFlowOutput = "";
@@ -365,6 +367,7 @@ public sealed partial class MainViewModel
         {
             _youTubeFlowQueueFolder = null;
             _youTubeFlowBatchVoiceConfirmed = false;
+            Raise(nameof(YouTubeFlowManualInputEnabled));
         }
     }
 
