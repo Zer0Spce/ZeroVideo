@@ -531,7 +531,7 @@
                       </DataGrid.Columns>
                     </DataGrid>
                     <Button Content="Use Selected Idea" Style="{StaticResource SecondaryButton}"
-                            Command="{Binding UseYouTubeFlowIdeaCommand}"
+                            Command="{Binding UseYouTubeFlowIdeaCommand}" IsEnabled="{Binding YouTubeFlowManualInputEnabled}"
                             HorizontalAlignment="Left" Margin="0,10,0,0"/>
                   </StackPanel>
                 </Border>
@@ -625,17 +625,17 @@
                     <TextBlock Text="2. Script Generator / Editor" FontSize="20"
                                FontWeight="SemiBold" Margin="0,0,0,7"/>
                     <Label Content="VIDEO TITLE"/>
-                    <TextBox Text="{Binding YouTubeFlowTitle, UpdateSourceTrigger=PropertyChanged}"/>
+                    <TextBox Text="{Binding YouTubeFlowTitle, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding YouTubeFlowManualInputEnabled}"/>
                     <WrapPanel Margin="0,10,0,0">
                       <StackPanel Margin="0,0,16,0">
                         <Label Content="TARGET DURATION"/>
                         <ComboBox Width="115" ItemsSource="{Binding YouTubeFlowDurations}"
-                                  SelectedItem="{Binding YouTubeFlowMinutes}"/>
+                                  SelectedItem="{Binding YouTubeFlowMinutes}" IsEnabled="{Binding YouTubeFlowManualInputEnabled}"/>
                       </StackPanel>
                       <StackPanel>
                         <Label Content="OUTPUT RATIO"/>
                         <ComboBox Width="135" ItemsSource="{Binding AspectRatios}"
-                                  SelectedItem="{Binding YouTubeFlowRatio}"/>
+                                  SelectedItem="{Binding YouTubeFlowRatio}" IsEnabled="{Binding YouTubeFlowManualInputEnabled}"/>
                       </StackPanel>
                     </WrapPanel>
                     <Button Content="Generate Script" Style="{StaticResource PrimaryButton}"
@@ -643,7 +643,7 @@
                             HorizontalAlignment="Left" Margin="0,12,0,10"/>
                     <TextBlock Text="Paste or edit your narration script below. Generated scripts remain editable."
                                Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,6"/>
-                    <TextBox Text="{Binding YouTubeFlowScript, UpdateSourceTrigger=PropertyChanged}"
+                    <TextBox Text="{Binding YouTubeFlowScript, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding YouTubeFlowManualInputEnabled}"
                              AcceptsReturn="True" TextWrapping="Wrap"
                              VerticalScrollBarVisibility="Auto"
                              MinHeight="260" MaxHeight="430"/>
