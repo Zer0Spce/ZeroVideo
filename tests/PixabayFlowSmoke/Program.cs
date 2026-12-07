@@ -32,6 +32,7 @@ try
     await VerifyUserSourcePriorityAndDisabledSources();
     await VerifyLocalAiSource();
     VerifyPhraseCaptionsAndStyles();
+    VerifyYouTubeFlowQueueFolders();
     VerifyYouTubeTopicRelevance();
     VerifyFreshIdeaHistory();
     VerifyQwenTurboProfile();
@@ -51,6 +52,27 @@ try
 finally
 {
     try { Directory.Delete(baseDir, true); } catch { }
+}
+
+
+void VerifyYouTubeFlowQueueFolders()
+{
+    var titles = YouTubeFlowQueuePolicy.ParseTitles("  First title  \r\n\r\nSecond: title?\nFirst title\rThird title");
+    Check(titles.SequenceEqual(new[] { "First title", "Second: title?", "First title", "Third title" }),
+        "Queue must preserve pasted order and intentional duplicates, ignoring blank lines.");
+    var root = Path.Combine(baseDir, "batch");
+    Check(Path.GetFileName(YouTubeFlowQueuePolicy.ItemFolder(root, 1, titles[0])) == "01-First title",
+        "First video folder must begin with 01.");
+    Check(Path.GetFileName(YouTubeFlowQueuePolicy.ItemFolder(root, 2, titles[1])) == "02-Second title",
+        "Windows-invalid characters must be removed.");
+    Check(Path.GetFileName(YouTubeFlowQueuePolicy.ItemFolder(root, 3, titles[2])) == "03-First title",
+        "Repeated titles must get different folders.");
+    Check(Path.GetFileName(YouTubeFlowQueuePolicy.ItemFolder(root, 100, "Test")) == "100-Test",
+        "Queue must support more than 99 items.");
+    Check(YouTubeFlowQueuePolicy.SafeTitle("CON") == "_CON" &&
+        YouTubeFlowQueuePolicy.SafeTitle("...") == "Untitled", "Reserved/empty Windows names must be safe.");
+    Check(YouTubeFlowQueuePolicy.SafeTitle(new string('a', 200)).Length <= 70, "Long titles must be bounded.");
+    Check(YouTubeFlowQueuePolicy.ParseTitles(" \r\n\t").Length == 0, "Empty queue must be rejected.");
 }
 
 void VerifyFluxScenePrompts()
