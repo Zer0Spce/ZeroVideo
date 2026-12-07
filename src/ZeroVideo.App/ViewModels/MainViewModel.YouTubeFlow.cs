@@ -146,9 +146,7 @@ public sealed partial class MainViewModel
         {
             if (YouTubeFlowSelectedIdea is null) return;
             YouTubeFlowTitle = YouTubeFlowSelectedIdea.Title;
-            YouTubeFlowQueueTitles = string.Join(Environment.NewLine,
-                YouTubeFlowQueuePolicy.ParseTitles(YouTubeFlowQueueTitles).Append(YouTubeFlowSelectedIdea.Title));
-            YouTubeFlowStatus = "Idea added to the video queue.";
+            YouTubeFlowStatus = "Idea selected. Generate a script or paste your own.";
         });
         GenerateYouTubeFlowScriptCommand = new AsyncCommand(() =>
             RunManagedJobAsync("YouTube Flow — Script", GenerateYouTubeFlowScriptAsync));
