@@ -26,6 +26,11 @@ public sealed partial class MainViewModel
     private string _youTubeFlowRatio = "16:9";
     private string _youTubeFlowStatus = "Enter a niche or paste a script to begin.";
     private string _youTubeFlowOutput = "";
+    private string _youTubeFlowQueueTitles = "";
+    private string _youTubeFlowQueueStatus = "Paste one title per line, then Start Video Queue.";
+    private string? _youTubeFlowQueueFolder;
+    private bool _youTubeFlowBatchVoiceConfirmed;
+    private string _youTubeFlowSeoInputTitle = "";
     private string _youTubeFlowSeoTitle = "";
     private string _youTubeFlowSeoDescription = "";
     private string _youTubeFlowSeoTags = "";
@@ -89,6 +94,10 @@ public sealed partial class MainViewModel
     public string YouTubeFlowRatio { get => _youTubeFlowRatio; set => Set(ref _youTubeFlowRatio, value); }
     public string YouTubeFlowStatus { get => _youTubeFlowStatus; private set => Set(ref _youTubeFlowStatus, value); }
     public string YouTubeFlowOutput { get => _youTubeFlowOutput; private set => Set(ref _youTubeFlowOutput, value); }
+    public string YouTubeFlowQueueTitles { get => _youTubeFlowQueueTitles; set => Set(ref _youTubeFlowQueueTitles, value); }
+    public string YouTubeFlowQueueStatus { get => _youTubeFlowQueueStatus; private set => Set(ref _youTubeFlowQueueStatus, value); }
+    public ObservableCollection<string> YouTubeFlowQueueResults { get; } = [];
+    public string YouTubeFlowSeoInputTitle { get => _youTubeFlowSeoInputTitle; set => Set(ref _youTubeFlowSeoInputTitle, value); }
     public string YouTubeFlowSeoTitle { get => _youTubeFlowSeoTitle; set => Set(ref _youTubeFlowSeoTitle, value); }
     public string YouTubeFlowSeoDescription { get => _youTubeFlowSeoDescription; set => Set(ref _youTubeFlowSeoDescription, value); }
     public string YouTubeFlowSeoTags { get => _youTubeFlowSeoTags; set => Set(ref _youTubeFlowSeoTags, value); }
@@ -110,6 +119,7 @@ public sealed partial class MainViewModel
     public ICommand SaveYouTubeFlowSettingsCommand { get; private set; } = null!;
     public ICommand BrowseYouTubeFlowMusicCommand { get; private set; } = null!;
     public ICommand OpenYouTubeFlowOutputCommand { get; private set; } = null!;
+    public ICommand StartYouTubeFlowQueueCommand { get; private set; } = null!;
     public ICommand GenerateYouTubeFlowSeoCommand { get; private set; } = null!;
     public ICommand GenerateYouTubeFlowThumbnailConceptsCommand { get; private set; } = null!;
     public ICommand GenerateYouTubeFlowThumbnailCommand { get; private set; } = null!;
@@ -136,7 +146,9 @@ public sealed partial class MainViewModel
         {
             if (YouTubeFlowSelectedIdea is null) return;
             YouTubeFlowTitle = YouTubeFlowSelectedIdea.Title;
-            YouTubeFlowStatus = "Idea selected. Generate a script or paste your own.";
+            YouTubeFlowQueueTitles = string.Join(Environment.NewLine,
+                YouTubeFlowQueuePolicy.ParseTitles(YouTubeFlowQueueTitles).Append(YouTubeFlowSelectedIdea.Title));
+            YouTubeFlowStatus = "Idea added to the video queue.";
         });
         GenerateYouTubeFlowScriptCommand = new AsyncCommand(() =>
             RunManagedJobAsync("YouTube Flow — Script", GenerateYouTubeFlowScriptAsync));
@@ -161,8 +173,10 @@ public sealed partial class MainViewModel
         });
         BuildYouTubeFlowCommand = new AsyncCommand(() =>
             RunManagedJobAsync("YouTube Flow — Stock Video", BuildYouTubeFlowAsync));
+        StartYouTubeFlowQueueCommand = new AsyncCommand(() =>
+            RunManagedJobAsync("YouTube Flow — Video Queue", RunYouTubeFlowQueueAsync));
         GenerateYouTubeFlowSeoCommand = new AsyncCommand(() =>
-            RunManagedJobAsync("YouTube Flow — SEO", GenerateYouTubeFlowSeoAsync));
+            RunManagedJobAsync("YouTube SEO Pack — Winner Mode", GenerateYouTubeFlowSeoAsync));
         GenerateYouTubeFlowThumbnailConceptsCommand = new AsyncCommand(() =>
             RunManagedJobAsync("YouTube Flow — Thumbnail Concepts",
                 GenerateYouTubeFlowThumbnailConceptsAsync));
@@ -284,6 +298,78 @@ public sealed partial class MainViewModel
         catch (Exception ex) { YouTubeFlowStatus = "Ideas failed: " + ex.Message; Fail(ex); }
     }
 
+    private async Task RunYouTubeFlowQueueAsync()
+    {
+        var titles = YouTubeFlowQueuePolicy.ParseTitles(YouTubeFlowQueueTitles);
+        if (titles.Length == 0)
+        {
+            YouTubeFlowQueueStatus = "Paste at least one video title.";
+            throw new InvalidOperationException(YouTubeFlowQueueStatus);
+        }
+
+        // A separate batch workspace avoids overwriting even an identical earlier queue.
+        var batchRoot = Path.Combine(Settings.ProjectsRoot, "YouTube Flow",
+            "Batch-" + DateTime.Now.ToString("yyyyMMdd-HHmmssfff") + "-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(batchRoot);
+        YouTubeFlowQueueResults.Clear();
+        foreach (var (title, index) in titles.Select((title, index) => (title, index)))
+            YouTubeFlowQueueResults.Add($"{index + 1:00} | Pending | {title}");
+        _youTubeFlowBatchVoiceConfirmed = false;
+        var completed = 0;
+        try
+        {
+            for (var index = 0; index < titles.Length; index++)
+            {
+                _cts.Token.ThrowIfCancellationRequested();
+                var title = titles[index];
+                _youTubeFlowQueueFolder = YouTubeFlowQueuePolicy.ItemFolder(batchRoot, index + 1, title);
+                YouTubeFlowTitle = title;
+                YouTubeFlowScript = "";
+                YouTubeFlowOutput = "";
+                YouTubeFlowQueueStatus = $"Video {index + 1}/{titles.Length}: {title}";
+                YouTubeFlowQueueResults[index] = $"{index + 1:00} | Writing | {title}";
+                try
+                {
+                    await GenerateYouTubeFlowScriptAsync();
+                    _cts.Token.ThrowIfCancellationRequested();
+                    YouTubeFlowQueueResults[index] = $"{index + 1:00} | Producing | {title}";
+                    await BuildYouTubeFlowAsync();
+                    _cts.Token.ThrowIfCancellationRequested();
+                    if (!File.Exists(YouTubeFlowOutput) || new FileInfo(YouTubeFlowOutput).Length == 0)
+                        throw new IOException("Video output is missing or empty.");
+                    YouTubeFlowQueueResults[index] = $"{index + 1:00} | Complete | {title}";
+                    completed++;
+                }
+                catch (OperationCanceledException)
+                {
+                    YouTubeFlowQueueResults[index] = $"{index + 1:00} | Canceled | {title}";
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    YouTubeFlowQueueResults[index] = $"{index + 1:00} | Failed | {title}: {ex.Message}";
+                    throw;
+                }
+            }
+            YouTubeFlowQueueStatus = $"Completed {completed}/{titles.Length} videos. Folder: {batchRoot}";
+        }
+        catch (OperationCanceledException)
+        {
+            YouTubeFlowQueueStatus = $"Stopped after {completed}/{titles.Length} videos. Saved files remain in {batchRoot}";
+            throw;
+        }
+        catch (Exception ex)
+        {
+            YouTubeFlowQueueStatus = $"Stopped after {completed}/{titles.Length} videos: {ex.Message}. Files: {batchRoot}";
+            throw;
+        }
+        finally
+        {
+            _youTubeFlowQueueFolder = null;
+            _youTubeFlowBatchVoiceConfirmed = false;
+        }
+    }
+
     private async Task GenerateYouTubeFlowScriptAsync()
     {
         try
@@ -315,11 +401,16 @@ public sealed partial class MainViewModel
             YouTubeFlowStatus = "Script ready. Review/edit it, then select Create video.";
         }
         catch (OperationCanceledException) { throw; }
-        catch (Exception ex) { YouTubeFlowStatus = "Script failed: " + ex.Message; Fail(ex); }
+        catch (Exception ex) { YouTubeFlowStatus = "Script failed: " + ex.Message; if (_youTubeFlowQueueFolder is not null) throw; Fail(ex); }
     }
 
     private string YouTubeFlowPublishingFolder()
     {
+        if (_youTubeFlowQueueFolder is not null)
+        {
+            Directory.CreateDirectory(_youTubeFlowQueueFolder);
+            return _youTubeFlowQueueFolder;
+        }
         if (!string.IsNullOrWhiteSpace(YouTubeFlowOutput))
         {
             var existing = Path.GetDirectoryName(YouTubeFlowOutput);
@@ -340,24 +431,27 @@ public sealed partial class MainViewModel
     {
         try
         {
-            if (string.IsNullOrWhiteSpace(YouTubeFlowTitle) ||
-                YouTubeFlowScript.Trim().Length < 100)
-                throw new InvalidOperationException(
-                    "Enter a title and narration script to generate accurate YouTube metadata.");
-            YouTubeFlowSeoStatus = "Creating accurate YouTube SEO title, description and tags...";
-            var prompt = "Write an accurate, copy-paste-ready YouTube documentary SEO pack. " +
-                "DO NOT invent facts, quote nonexistent sources, or claim hidden/official footage. " +
-                "Optimize for human readability and search relevance, not keyword spam. " +
-                "Title maximum 100 characters. Include a clear 150-400 word description, " +
-                "10-20 descriptive single-line keyword tags and 3-6 hashtags and an optional pinned question. " +
-                "Include a note that any AI images are illustrative and not authentic archival footage " +
-                "when appropriate. Return exactly one JSON object, no prose, with schema " +
-                "{\"response_type\":\"youtube_flow_seo_v1\",\"title\":\"...\", " +
-                "\"description\":\"...\",\"tags\":[\"...\"],\"hashtags\":[\"#...\"]," +
-                "\"pinned_comment\":\"...\"}. " +
-                "VIDEO TITLE: " + YouTubeFlowTitle + "\nFULL NARRATION:\n" + YouTubeFlowScript;
+            var inputTitle = YouTubeFlowSeoInputTitle.Trim();
+            if (string.IsNullOrWhiteSpace(inputTitle))
+                throw new InvalidOperationException("Paste a video title to generate a Winner Mode SEO pack.");
+            YouTubeFlowSeoTitle = YouTubeFlowSeoDescription = YouTubeFlowSeoTags =
+                YouTubeFlowSeoHashtags = YouTubeFlowPinnedComment = "";
+            YouTubeFlowSeoStatus = "Generating Winner Mode title, description, tags and hashtags...";
+            var prompt = "YouTube SEO WINNER MODE. Create a high-CTR, accurate, copy-ready SEO pack " +
+                "from the supplied video title alone. Rewrite it into one compelling curiosity-driven clickbait " +
+                "title, maximum 100 characters, that stays faithful to the topic and does not mislead. " +
+                "Prefer a strong specific hook and natural search terms; no invented facts, false claims, " +
+                "fake sources, guaranteed outcomes or invented footage. No script is supplied; do not claim " +
+                "that the video covers details not established by the title. Write a clear 150-400 word " +
+                "description with a strong opening, relevant keywords and a natural call to action. " +
+                "Provide 10-20 distinct relevant search tags (combined comma-separated length at most 500 " +
+                "characters), 3-6 relevant hashtags and one engaging pinned question. No thumbnail, no image " +
+                "generation, no thumbnail concept. Return exactly one JSON object in a fenced JSON block " +
+                "with schema {\"response_type\":\"youtube_flow_seo_v1\",\"title\":\"...\",\"description\":\"...\"," +
+                "\"tags\":[\"...\"],\"hashtags\":[\"#...\"],\"pinned_comment\":\"...\"}. " +
+                "VIDEO TITLE: " + inputTitle;
             var raw = await _chat.GenerateTextAsync(
-                new VideoProject { Title = YouTubeFlowTitle, Topic = YouTubeFlowTitle },
+                new VideoProject { Title = inputTitle, Topic = inputTitle },
                 Settings, prompt, Log, _cts.Token);
             using var doc = JsonDocument.Parse(raw);
             var root = doc.RootElement;
@@ -378,12 +472,19 @@ public sealed partial class MainViewModel
                     .Select(x => x.GetString()?.Trim())
                     .Where(x => !string.IsNullOrWhiteSpace(x)));
             }
+            var tags = ListField(root, "tags");
+            var hashtags = ListField(root, "hashtags");
+            if (string.IsNullOrWhiteSpace(tags) || tags.Length > 500 || string.IsNullOrWhiteSpace(hashtags))
+                throw new InvalidDataException("SEO tags or hashtags are missing, or tags exceed 500 characters.");
             YouTubeFlowSeoTitle = newTitle;
             YouTubeFlowSeoDescription = newDescription;
-            YouTubeFlowSeoTags = ListField(root, "tags");
-            YouTubeFlowSeoHashtags = ListField(root, "hashtags");
+            YouTubeFlowSeoTags = tags;
+            YouTubeFlowSeoHashtags = hashtags;
             YouTubeFlowPinnedComment = GetString(root, "pinned_comment");
-            var directory = YouTubeFlowPublishingFolder();
+            var directory = Path.Combine(Settings.ProjectsRoot, "YouTube SEO Pack",
+                YouTubeFlowQueuePolicy.SafeTitle(inputTitle) + "-" +
+                DateTime.Now.ToString("yyyyMMdd-HHmmssfff") + "-" + Guid.NewGuid().ToString("N")[..8]);
+            Directory.CreateDirectory(directory);
             await File.WriteAllTextAsync(Path.Combine(directory, "youtube-seo-pack.json"),
                 JsonSerializer.Serialize(new
                 {
@@ -398,7 +499,7 @@ public sealed partial class MainViewModel
                 "\n\n" + YouTubeFlowSeoHashtags +
                 "\n\nTags: " + YouTubeFlowSeoTags +
                 "\n\nPinned comment: " + YouTubeFlowPinnedComment, _cts.Token);
-            YouTubeFlowSeoStatus = "SEO pack ready and saved. All fields are editable.";
+            YouTubeFlowSeoStatus = "Winner Mode SEO pack ready. Editable fields; files saved to " + directory;
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex) { YouTubeFlowSeoStatus = "SEO failed: " + ex.Message; Fail(ex); }
@@ -525,7 +626,7 @@ public sealed partial class MainViewModel
                     ? "YouTube Flow" : YouTubeFlowTitle.Trim())
                 .Where(ch => !Path.GetInvalidFileNameChars().Contains(ch)).Take(52).ToArray()).Trim();
             if (safeName.Length == 0) safeName = "YouTube Flow";
-            var root = Path.Combine(Settings.ProjectsRoot, "YouTube Flow");
+            var root = _youTubeFlowQueueFolder ?? Path.Combine(Settings.ProjectsRoot, "YouTube Flow");
             Directory.CreateDirectory(root);
             var expectedTarget = Math.Clamp(YouTubeFlowMinutes * PixabayVideoService.ClipsPerMinute,
                 1, PixabayVideoService.MaxClipsPerVideo);
@@ -537,10 +638,10 @@ public sealed partial class MainViewModel
                 Settings.OmniVoiceProfileId, Settings.ClipchampVoice);
             var resumeKey = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)))[..24];
             var resumeFile = Path.Combine(root, ".resume-" + resumeKey + ".txt");
-            var folder = "";
+            var folder = _youTubeFlowQueueFolder ?? "";
             try
             {
-                if (File.Exists(resumeFile))
+                if (_youTubeFlowQueueFolder is null && File.Exists(resumeFile))
                 {
                     var candidate = Path.GetFullPath(await File.ReadAllTextAsync(resumeFile, _cts.Token));
                     var permittedRoot = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar) +
@@ -672,9 +773,9 @@ public sealed partial class MainViewModel
                     throw new InvalidOperationException(
                         "OmniVoice is non-commercial/evaluation-only. Acknowledge the license in Voice Studio.");
             }
-            else
+            else if (_youTubeFlowQueueFolder is null || !_youTubeFlowBatchVoiceConfirmed)
             {
-                // One manual checkpoint for the whole session, not per chunk.
+                // One manual checkpoint for the whole batch, not per video or chunk.
                 _ttsContinueGate = new TaskCompletionSource<bool>(
                     TaskCreationOptions.RunContinuationsAsynchronously);
                 WaitingForTtsContinue = true;
@@ -684,6 +785,7 @@ public sealed partial class MainViewModel
                 WaitingForTtsContinue = false;
                 _ttsContinueGate = null;
                 _clip.ConfirmManualVoiceSelection();
+                if (_youTubeFlowQueueFolder is not null) _youTubeFlowBatchVoiceConfirmed = true;
             }
             var narrationFiles = new List<string>();
             for (var index = 0; index < chapters.Count; index++)
@@ -1184,7 +1286,7 @@ public sealed partial class MainViewModel
             await _settingsService.SaveAsync(Settings);
         }
         catch (OperationCanceledException) { YouTubeFlowStatus = "Stopped. Completed files remain saved."; throw; }
-        catch (Exception ex) { YouTubeFlowStatus = "Video failed: " + ex.Message; Fail(ex); }
+        catch (Exception ex) { YouTubeFlowStatus = "Video failed: " + ex.Message; if (_youTubeFlowQueueFolder is not null) throw; Fail(ex); }
         finally
         {
             WaitingForTtsContinue = false;
