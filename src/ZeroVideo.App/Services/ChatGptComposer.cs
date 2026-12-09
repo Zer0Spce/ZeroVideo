@@ -164,10 +164,232 @@ IMPORTANT IMAGE ROUTING NOTE:
         await page.Keyboard.PressAsync("Enter");
     }
 
-    private static bool IsImageGenerationPrompt(string text)
+    private static string[] TextInputs(IEnumerable<string> configured) =>
+        new[]{"#prompt-textarea","textarea[data-testid='prompt-textarea']"}
+            .Concat(configured).Where(x=>!string.IsNullOrWhiteSpace(x)).Distinct().ToArray();
+
+    private static string[] StopControls(IEnumerable<string>? configured) =>
+        new[]{"[data-testid='stop-button']","button[aria-label='Stop generating' i]",
+            "button[aria-label='Stop response' i]","button[aria-label='Stop streaming' i]",
+            "button[aria-label='Stop generating response' i]"}
+            .Concat(configured??Array.Empty<string>()).Where(x=>!string.IsNullOrWhiteSpace(x)).Distinct().ToArray();
+
+    // Choose the first live composer by selector priority, not every matching
+    // contenteditable on the page (which may include a stale React clone).
+    // A collapsed user bubble may hide its request ID; raw textContent helps,
+    // but completed request-tagged assistant JSON is the definitive fallback.
+    private static Task<int> ReadTextStateAsync(IPage page,string[] inputs,string[] stops,string id) =>
+        page.EvaluateAsync<int>("""
+            ({inputs,stops,id}) => {
+              const visible=e=>{
+                const r=e.getBoundingClientRect(),s=getComputedStyle(e);
+                return r.width>0 && r.height>0 && s.visibility!=='hidden' && s.display!=='none';
+              };
+              const matches=s=>{try{return Array.from(document.querySelectorAll(s));}catch{return [];}};
+              const editor=inputs.flatMap(matches).find(e=>visible(e) &&
+                (e.isContentEditable || e instanceof HTMLTextAreaElement || e instanceof HTMLInputElement));
+              const value=editor?('value' in editor?editor.value:editor.innerText||editor.textContent||''):'';
+              const draft=!!id && value.includes(id);
+              const user=!!id && Array.from(document.querySelectorAll(
+                "[data-message-author-role='user'],[data-role='user'],[data-testid='user-message'],[data-testid*='conversation-turn-user']"))
+                .some(e=>(!editor || !e.contains(editor)) && (e.textContent||'').includes(id));
+              const busy=stops.flatMap(matches).some(visible);
+              const ready=!!editor && !editor.disabled && !editor.readOnly &&
+                editor.getAttribute('aria-disabled')!=='true';
+              return (draft?1:0)|(user?2:0)|(busy?4:0)|(ready?8:0)|
+                (ready && value.trim().length===0?16:0);
+            }
+            """,new{inputs,stops,id});
+
+    // A response can be recovered while its Stop control is still visible.
+    // Preserve that response; block only the NEXT text request until the
+    // composer is truly idle. An empty idle composer need not show Send.
+    public static async Task WaitForTextIdleAsync(IPage page,
+        IEnumerable<string> promptSelectors,IEnumerable<string> stopSelectors,
+        Action<string>? log,CancellationToken ct)
+    {
+        var inputs=TextInputs(promptSelectors);
+        var stops=StopControls(stopSelectors);
+        var deadline=DateTime.UtcNow.AddMinutes(12);
+        var idle=0;
+        var reported=false;
+        while(DateTime.UtcNow<deadline)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                var state=await ReadTextStateAsync(page,inputs,stops,"");
+                idle=(state&4)==0 && (state&8)!=0?idle+1:0;
+                if(idle>=3)return;
+                if(!reported && (state&4)!=0)
+                {
+                    reported=true;
+                    log?.Invoke("ChatGPT: previous turn still active; waiting for the composer to become idle before pasting the next script.");
+                }
+            }
+            catch(PlaywrightException){idle=0;}
+            await Task.Delay(500,ct);
+        }
+        throw new TimeoutException("ChatGPT is still busy or its composer is unavailable. Saved script checkpoints are preserved; use Resume Unfinished after the browser becomes idle.");
+    }
+
+    public static async Task EnterTextPromptAsync(IPage page,
+        IEnumerable<string> promptSelectors,IEnumerable<string> stopSelectors,
+        string text,string requestId,Action<string>? log,CancellationToken ct)
+    {
+        var inputs=TextInputs(promptSelectors);
+        var stops=StopControls(stopSelectors);
+        await WaitForTextIdleAsync(page,inputs,stops,log,ct);
+        var deadline=DateTime.UtcNow.AddSeconds(45);
+        Exception? lastError=null;
+        while(DateTime.UtcNow<deadline)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                var state=await ReadTextStateAsync(page,inputs,stops,requestId);
+                if((state&3)!=0)return;
+                if((state&4)!=0)
+                {
+                    // A prior turn can briefly reappear during hydration.
+                    // Do not claim the new request was pasted in that case.
+                    await WaitForTextIdleAsync(page,inputs,stops,log,ct);
+                    deadline=DateTime.UtcNow.AddSeconds(45);
+                    continue;
+                }
+                foreach(var selector in inputs)
+                {
+                    var editors=page.Locator(selector);
+                    var filled=false;
+                    for(var i=0;i<await editors.CountAsync();i++)
+                    {
+                        var editor=editors.Nth(i);
+                        if(!await editor.IsVisibleAsync() || !await editor.IsEditableAsync())continue;
+                        // Playwright fill uses the live editable control and
+                        // replaces its contents, rather than DOM textContent
+                        // mutations followed by an unscoped keyboard insert.
+                        await editor.FillAsync(text,new(){Timeout=2500});
+                        filled=true;
+                        state=await ReadTextStateAsync(page,inputs,stops,requestId);
+                        if((state&7)!=0)return;
+                        break;
+                    }
+                    // Re-read the preferred composer after a React re-render.
+                    if(filled)break;
+                }
+            }
+            catch(PlaywrightException ex){lastError=ex;}
+            await Task.Delay(400,ct);
+        }
+        throw new TimeoutException("ChatGPT did not retain the new text prompt."+
+            (lastError is null?"":" "+lastError.Message));
+    }
+
+    // Confirm submission without depending on a collapsed user bubble
+    // exposing its entire prompt. A new generation after an idle handoff is
+    // sufficient to begin the existing strict response-recovery loop, even
+    // if React temporarily leaves a duplicate-looking draft in the composer.
+    // Never click again after evidence of submission or a cleared draft.
+    public static async Task SendTextAndConfirmAsync(
+        IPage page,IEnumerable<string> promptSelectors,IEnumerable<string> sendSelectors,
+        string requestId,Action<string>? log,CancellationToken ct,
+        IEnumerable<string>? stopSelectors=null,
+        Func<Task<bool>>? responseAlreadyAvailable=null,
+        bool idleBeforePaste=false)
+    {
+        var inputs=TextInputs(promptSelectors);
+        var stops=StopControls(stopSelectors);
+        var buttons=new[]{"button[data-testid='send-button']","button[aria-label='Send prompt' i]",
+            "button[aria-label='Send message' i]"}
+            .Concat(sendSelectors).Where(x=>!string.IsNullOrWhiteSpace(x)).Distinct().ToArray();
+        var until=DateTime.UtcNow.AddMinutes(12);
+        var nextAttempt=DateTime.MinValue;
+        var attempts=0;
+        var emptyAfterClick=0;
+        var idle=0;
+        var reportedBusy=false;
+        Exception? lastError=null;
+        while(DateTime.UtcNow<until)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                // Exact request-tagged assistant JSON is stronger evidence
+                // than any composer state and may arrive before UI changes.
+                if(responseAlreadyAvailable is not null && await responseAlreadyAvailable())
+                {
+                    log?.Invoke("ChatGPT: exact request response already present; continuing without resending.");
+                    return;
+                }
+                var state=await ReadTextStateAsync(page,inputs,stops,requestId);
+                var draft=(state&1)!=0;
+                var busy=(state&4)!=0;
+                var ready=(state&8)!=0;
+                emptyAfterClick=attempts>0 && (state&16)!=0?emptyAfterClick+1:0;
+                if((state&2)!=0 || (busy && (attempts>0 || idleBeforePaste)) ||
+                    emptyAfterClick>=3)
+                {
+                    log?.Invoke("ChatGPT: text request handed off to response verification; no further Send clicks.");
+                    return;
+                }
+                idle=!busy && ready?idle+1:0;
+                if(busy && !reportedBusy)
+                {
+                    reportedBusy=true;
+                    log?.Invoke("ChatGPT: draft retained; waiting for the previous generation to finish.");
+                }
+                if(draft && idle>=3 && attempts<5 && DateTime.UtcNow>=nextAttempt)
+                {
+                    bool clicked=false;
+                    foreach(var selector in buttons)
+                    {
+                        var loc=page.Locator(selector);
+                        for(var i=0;i<await loc.CountAsync();i++)
+                        {
+                            var button=loc.Nth(i);
+                            if(!await button.IsVisibleAsync() || !await button.IsEnabledAsync())continue;
+                            if(string.Equals(await button.GetAttributeAsync("aria-disabled"),"true",StringComparison.OrdinalIgnoreCase))continue;
+                            var testId=await button.GetAttributeAsync("data-testid")??"";
+                            var label=await button.GetAttributeAsync("aria-label")??"";
+                            if(!testId.Equals("send-button",StringComparison.OrdinalIgnoreCase) &&
+                                !label.Contains("Send",StringComparison.OrdinalIgnoreCase))continue;
+                            // Last-moment guard against a Stop control appearing
+                            // or the draft being accepted during selector lookup.
+                            var current=await ReadTextStateAsync(page,inputs,stops,requestId);
+                            if((current&7)!=1)break;
+                            attempts++;
+                            nextAttempt=DateTime.UtcNow.AddSeconds(4);
+                            await button.ClickAsync(new(){Timeout=2000});
+                            clicked=true;
+                            break;
+                        }
+                        if(clicked)break;
+                    }
+                    if(clicked)log?.Invoke($"ChatGPT: clicked Send (attempt {attempts}); watching for the new response.");
+                }
+                // Five genuinely ignored clicks with the same idle draft is
+                // a real failure, not a reason to wait another twelve minutes.
+                if(draft && !busy && attempts>=5 && DateTime.UtcNow>=nextAttempt)
+                    break;
+            }
+            catch(Exception ex) when(ex is not OperationCanceledException)
+            {lastError=ex;}
+            await Task.Delay(400,ct);
+        }
+        ct.ThrowIfCancellationRequested();
+        throw new TimeoutException("ChatGPT did not accept the current text draft. "+
+            "Saved script checkpoints are preserved. ZeroVideo did not resend a cleared draft."+
+            (lastError is null?"":" Last error: "+lastError.Message));
+    }
+
+    public static bool IsImageGenerationPrompt(string text)
         => text.Contains("still image for this exact video scene", StringComparison.OrdinalIgnoreCase)
-           || (text.StartsWith("Create ONE original", StringComparison.OrdinalIgnoreCase)
-               && text.Contains("image", StringComparison.OrdinalIgnoreCase));
+           || ((text.StartsWith("Create ONE original", StringComparison.OrdinalIgnoreCase) ||
+                text.StartsWith("Create exactly ONE original", StringComparison.OrdinalIgnoreCase) ||
+                text.StartsWith("Create exactly ONE finished", StringComparison.OrdinalIgnoreCase)) &&
+               (text.Contains("image", StringComparison.OrdinalIgnoreCase) ||
+                text.Contains("illustration", StringComparison.OrdinalIgnoreCase) ||
+                text.Contains("thumbnail", StringComparison.OrdinalIgnoreCase)));
 
     private static async Task AttachBlankRoutingCanvasAsync(IPage page, string aspectRatio, CancellationToken ct)
     {
