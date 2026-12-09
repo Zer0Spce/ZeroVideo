@@ -772,16 +772,12 @@
                                Foreground="{StaticResource Muted}" Margin="0,5,0,8"/>
                     <Label Content="YOUTUBE SEO TITLE (maximum 100 characters)"/>
                     <TextBox Text="{Binding YouTubeFlowSeoTitle, UpdateSourceTrigger=PropertyChanged}"/>
-                    <Label Content="YOUTUBE DESCRIPTION" Margin="0,9,0,0"/>
-                    <TextBox Text="{Binding YouTubeFlowSeoDescription, UpdateSourceTrigger=PropertyChanged}"
-                             AcceptsReturn="True" TextWrapping="Wrap" MinHeight="150"
+                    <Label Content="DESCRIPTION + SEARCH TAGS + HASHTAGS" Margin="0,9,0,0"/>
+                    <TextBox Text="{Binding YouTubeFlowSeoCombined, Mode=OneWay}"
+                             IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="230"
                              VerticalScrollBarVisibility="Auto"/>
-                    <Label Content="SEARCH TAGS (comma-separated)" Margin="0,9,0,0"/>
-                    <TextBox Text="{Binding YouTubeFlowSeoTags, UpdateSourceTrigger=PropertyChanged}"
-                             TextWrapping="Wrap" MinHeight="60"/>
-                    <Label Content="HASHTAGS" Margin="0,9,0,0"/>
-                    <TextBox Text="{Binding YouTubeFlowSeoHashtags, UpdateSourceTrigger=PropertyChanged}"
-                             TextWrapping="Wrap"/>
+                    <Button Content="Copy Combined SEO" Command="{Binding CopyYouTubeFlowSeoCombinedCommand}"
+                            Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left" Margin="0,6,0,0"/>
                     <Label Content="OPTIONAL PINNED COMMENT" Margin="0,9,0,0"/>
                     <TextBox Text="{Binding YouTubeFlowPinnedComment, UpdateSourceTrigger=PropertyChanged}"
                              TextWrapping="Wrap"/>

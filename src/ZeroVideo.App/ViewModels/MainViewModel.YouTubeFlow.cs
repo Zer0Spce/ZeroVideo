@@ -100,9 +100,15 @@ public sealed partial class MainViewModel
     public ObservableCollection<string> YouTubeFlowQueueResults { get; } = [];
     public string YouTubeFlowSeoInputTitle { get => _youTubeFlowSeoInputTitle; set => Set(ref _youTubeFlowSeoInputTitle, value); }
     public string YouTubeFlowSeoTitle { get => _youTubeFlowSeoTitle; set => Set(ref _youTubeFlowSeoTitle, value); }
-    public string YouTubeFlowSeoDescription { get => _youTubeFlowSeoDescription; set => Set(ref _youTubeFlowSeoDescription, value); }
-    public string YouTubeFlowSeoTags { get => _youTubeFlowSeoTags; set => Set(ref _youTubeFlowSeoTags, value); }
-    public string YouTubeFlowSeoHashtags { get => _youTubeFlowSeoHashtags; set => Set(ref _youTubeFlowSeoHashtags, value); }
+    public string YouTubeFlowSeoDescription { get => _youTubeFlowSeoDescription; set { if (Set(ref _youTubeFlowSeoDescription, value)) Raise(nameof(YouTubeFlowSeoCombined)); } }
+    public string YouTubeFlowSeoTags { get => _youTubeFlowSeoTags; set { if (Set(ref _youTubeFlowSeoTags, value)) Raise(nameof(YouTubeFlowSeoCombined)); } }
+    public string YouTubeFlowSeoHashtags { get => _youTubeFlowSeoHashtags; set { if (Set(ref _youTubeFlowSeoHashtags, value)) Raise(nameof(YouTubeFlowSeoCombined)); } }
+    public string YouTubeFlowSeoCombined => string.Join("\n\n", new[] { YouTubeFlowSeoDescription, YouTubeFlowSeoTags, YouTubeFlowSeoHashtags }.Where(s => !string.IsNullOrWhiteSpace(s)));
+    public ICommand CopyYouTubeFlowSeoCombinedCommand => new RelayCommand(() =>
+    {
+        if (!string.IsNullOrWhiteSpace(YouTubeFlowSeoCombined))
+            System.Windows.Clipboard.SetText(YouTubeFlowSeoCombined);
+    });
     public string YouTubeFlowPinnedComment { get => _youTubeFlowPinnedComment; set => Set(ref _youTubeFlowPinnedComment, value); }
     public string YouTubeFlowSeoStatus { get => _youTubeFlowSeoStatus; private set => Set(ref _youTubeFlowSeoStatus, value); }
     public ObservableCollection<string> YouTubeFlowThumbnailStyles { get; } =
