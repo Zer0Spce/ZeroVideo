@@ -1535,6 +1535,52 @@ public sealed class YouTubeShortsPublishService(BrowserSession browser)
         }
     }
 
+    private static async Task<ILocator?> FindFlowCheckingAcknowledgementAsync(IPage page)
+    {
+        // Only acknowledge the specific pending-checks notice shown AFTER
+        // Schedule. Never click an unrelated Got it, copyright claim,
+        // restriction, or policy warning elsewhere in Studio.
+        var heading = page.GetByText(new Regex(@"^\s*We['’]re still checking your content\s*$", RegexOptions.IgnoreCase));
+        var headingVisible = false;
+        for (var i = 0; i < await heading.CountAsync(); i++)
+            if (await heading.Nth(i).IsVisibleAsync()) { headingVisible = true; break; }
+        if (!headingVisible) return null;
+        var buttons = page.GetByRole(AriaRole.Button, new() { Name = "Got it", Exact = true });
+        var matches = new List<ILocator>();
+        for (var i = 0; i < await buttons.CountAsync(); i++)
+        {
+            var button = buttons.Nth(i);
+            if (!await button.IsVisibleAsync() || !await button.IsEnabledAsync()) continue;
+            // Match a common, local modal ancestor, including shadow DOM.
+            // Stop before the underlying upload wizard or page body.
+            var belongsToNotice = await button.EvaluateAsync<bool>(
+                """
+                el => {
+                    const normalize=s=>(s||'').replace(/[’]/g,"'").replace(/\s+/g,' ').trim().toLowerCase();
+                    const visible=n=>{const r=n.getBoundingClientRect(),s=getComputedStyle(n);return r.width>0&&r.height>0&&s.visibility!=='hidden'&&s.display!=='none';};
+                    for(let n=el.parentElement||el.getRootNode()?.host;n;n=n.parentElement||n.getRootNode()?.host||null){
+                        if(['body','html','ytcp-uploads-dialog'].includes(n.localName))break;
+                        const nodes=[];
+                        const walk=root=>{
+                            for(const c of root.children||[]){
+                                nodes.push(c);walk(c);if(c.shadowRoot)walk(c.shadowRoot);
+                            }
+                        };
+                        walk(n);if(n.shadowRoot)walk(n.shadowRoot);
+                        const hasHeading=nodes.some(c=>visible(c)&&normalize(c.innerText||c.textContent)==="we're still checking your content");
+                        if(!hasHeading)continue;
+                        const noticeText=normalize(nodes.filter(c=>visible(c)).map(c=>c.innerText||c.textContent||'').join(' '));
+                        return noticeText.includes('before') && (noticeText.includes('published')||noticeText.includes('publishing')) &&
+                            (noticeText.includes('checks')||noticeText.includes('checking'));
+                    }
+                    return false;
+                }
+                """);
+            if (belongsToNotice) matches.Add(button);
+        }
+        return matches.Count == 1 ? matches[0] : null;
+    }
+
     internal static async Task<string> SubmitFlowScheduleAsync(IPage page, DateTimeOffset slot, Action<string>? log, CancellationToken ct)
     {
         var dialog = page.Locator("ytcp-uploads-dialog").Last;
@@ -1561,11 +1607,34 @@ public sealed class YouTubeShortsPublishService(BrowserSession browser)
             log?.Invoke("Schedule click outcome uncertain: " + ex.Message.Split('\n')[0]);
             return "YouTube: SUBMISSION_ATTEMPTED; checking the live Content list for the exact assigned slot.";
         }
-        // Give the UI a brief chance to acknowledge the click; never wait
-        // for processing or copyright checks, and never blindly click twice.
-        for (var poll = 0; poll < 12; poll++)
+        // Studio can display a pending-checks notice after the Schedule
+        // click. Acknowledge only that exact dialog once, then allow the
+        // existing submission to complete. Never click Schedule twice.
+        var acknowledged = false;
+        for (var poll = 0; poll < 60; poll++)
         {
             ct.ThrowIfCancellationRequested();
+            if (!acknowledged)
+            {
+                var gotIt = await FindFlowCheckingAcknowledgementAsync(page);
+                if (gotIt is not null)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    acknowledged = true;
+                    log?.Invoke("YouTube Flow: acknowledging Studio's 'We're still checking your content' notice with Got it.");
+                    try { await gotIt.ClickAsync(new() { Timeout = 5000, NoWaitAfter = true }); }
+                    catch (PlaywrightException ex)
+                    {
+                        log?.Invoke("YouTube Flow: Got it click outcome uncertain: " + ex.Message.Split('\n')[0]);
+                        break;
+                    }
+                    // Give Studio time to complete the original Schedule
+                    // request after acknowledgement, not its content checks.
+                    poll = 0;
+                    await Task.Delay(250, ct);
+                    continue;
+                }
+            }
             if (await dialog.CountAsync() == 0 || !await dialog.IsVisibleAsync())
                 return "YouTube: SUBMISSION_ATTEMPTED; upload dialog closed after Schedule. Verifying Content.";
             await Task.Delay(250, ct);

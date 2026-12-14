@@ -41,6 +41,7 @@ try
     VerifyFluxScenePrompts();
     await VerifyTextSendConfirmationAsync();
     await VerifyFlowScheduleCommitAsync();
+    await VerifyFlowSchedulePendingChecksAsync();
     await VerifySchedulerThumbnailSendAsync();
     await VerifyPixabayNarrationTopicFiltering();
     VerifyRightsReviewedScreencapImport();
@@ -186,6 +187,52 @@ async Task VerifySchedulerThumbnailSendAsync()
         await page.EvaluateAsync<int>("window.sent")==1 &&
         await page.EvaluateAsync<string>("window.lastPrompt")==prompt && guards>1,
         "Retry an ignored Send click, submit the exact unmodified prompt once, and verify thread guards throughout.");
+    await page.CloseAsync();
+}
+
+async Task VerifyFlowSchedulePendingChecksAsync()
+{
+    using var playwright = await Microsoft.Playwright.Playwright.CreateAsync();
+    await using var browser = await playwright.Chromium.LaunchAsync(new(){Channel="msedge",Headless=true});
+    var page = await browser.NewPageAsync();
+    await page.SetContentAsync("""
+        <button id="unrelated">Got it</button>
+        <ytcp-uploads-dialog style="display:block">
+          <ytcp-video-visibility-select style="display:block">
+            <button id="datepicker-trigger">Dec 15, 2026</button>
+            <input id="time-of-day-trigger" value="11:00 PM" aria-expanded="false">
+          </ytcp-video-visibility-select>
+          <div>Checking 4% ... 10 minutes left</div>
+          <button id="done-button">Schedule</button>
+        </ytcp-uploads-dialog>
+        <div role="dialog" id="notice" hidden>
+          <h2>We’re still checking your content</h2>
+          <p>We recommend taking another look. Come back before your video is published on Dec 15, 2026 to make sure there are no issues.</p>
+          <button id="acknowledge">Got it</button>
+        </div>
+        <script>
+          window.scheduleClicks=0;window.ackClicks=0;window.unrelatedClicks=0;
+          document.querySelector('#unrelated').addEventListener('click',()=>window.unrelatedClicks++);
+          document.querySelector('#done-button').addEventListener('click',()=>{
+            window.scheduleClicks++;
+            setTimeout(()=>document.querySelector('#notice').hidden=false,750);
+          });
+          document.querySelector('#acknowledge').addEventListener('click',()=>{
+            window.ackClicks++;
+            document.querySelector('#notice').hidden=true;
+            document.querySelector('ytcp-uploads-dialog').hidden=true;
+          });
+        </script>
+        """);
+    var slot = new DateTimeOffset(2026,12,15,23,0,0,TimeSpan.FromHours(8));
+    var result = await YouTubeShortsPublishService.SubmitFlowScheduleAsync(page,slot,Console.WriteLine,CancellationToken.None);
+    Check(result.StartsWith("YouTube: SUBMISSION_ATTEMPTED") &&
+        await page.EvaluateAsync<int>("window.scheduleClicks")==1 &&
+        await page.EvaluateAsync<int>("window.ackClicks")==1 &&
+        await page.EvaluateAsync<int>("window.unrelatedClicks")==0 &&
+        await page.Locator("#notice").IsHiddenAsync() &&
+        await page.Locator("ytcp-uploads-dialog").IsHiddenAsync(),
+        "Acknowledge the exact pending-checks notice once, never click unrelated Got it or Schedule twice.");
     await page.CloseAsync();
 }
 
