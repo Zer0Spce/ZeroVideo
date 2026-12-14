@@ -1140,7 +1140,7 @@ public sealed class YouTubeShortsPublishService(BrowserSession browser)
             await SaveEvidenceAsync(page, "Flow-" + stage.Replace(' ', '-'), log);
             return stage == "Final submission"
                 ? "YouTube: SUBMISSION_ATTEMPTED; final outcome uncertain. Check Studio before retrying."
-                : "YouTube: NOT_SUBMITTED; failed at " + stage + ". A private draft may remain; inspect Studio before retrying.";
+                : "YouTube: NOT_SUBMITTED; failed at " + stage + ": " + ex.Message.Split('\n')[0] + ". A private draft may remain.";
         }
     }
 
@@ -1149,67 +1149,165 @@ public sealed class YouTubeShortsPublishService(BrowserSession browser)
 
     private static async Task<bool> UploadFlowThumbnailAsync(IPage page, string path, Action<string>? log, CancellationToken ct)
     {
-        var dialog = page.Locator("ytcp-uploads-dialog");
-        const string snapshot = """
+        var dialog = page.Locator("ytcp-uploads-dialog").Last;
+        const string imagePicker = """
             el => {
-                const roots = [...el.querySelectorAll('ytcp-thumbnail-uploader, ytcp-video-custom-thumbnail, #custom-thumbnail, #custom-thumbnail-container, [aria-label='Custom thumbnail']')];
-                const images = roots.flatMap(r => [...r.querySelectorAll('img, [style*="background-image"]')]
-                    .filter(x => x.getBoundingClientRect().width > 0 && x.getBoundingClientRect().height > 0)
-                    .map(x => x.currentSrc || x.src || x.style.backgroundImage || '')
-                    .filter(x => !!x));
-                return [...new Set(images)].sort().join('|');
+                const a=(el.getAttribute('accept')||'').toLowerCase();
+                if(el.disabled || /video|\.mp4|subtitle|\.srt|\.vtt/.test(a)) return false;
+                if(/image|\.png|\.jpe?g|\.webp/.test(a)) return true;
+                for(let x=el;x;x=x.parentElement||x.getRootNode()?.host||null)
+                    if(/thumbnail/i.test([x.localName,x.id,x.getAttribute('class')].join(' ')))return true;
+                return false;
             }
             """;
-        for (var i = 0; i < 60; i++)
+        const string previewScript = """
+            el => {
+                const nodes=[];
+                const walk = root => {
+                    for(const n of root.querySelectorAll('*')){
+                        nodes.push(n); if(n.shadowRoot)walk(n.shadowRoot);
+                    }
+                };
+                walk(el); if(el.shadowRoot)walk(el.shadowRoot);
+                const chain = n => {
+                    const a=[];for(let x=n;x;x=x.parentElement||x.getRootNode()?.host||null)
+                        a.push([x.localName,x.id,x.getAttribute('class'),x.getAttribute('aria-label'),x.getAttribute('title')].join(' '));
+                    return a.join(' ');
+                };
+                const visible=n=>{const r=n.getBoundingClientRect(),s=getComputedStyle(n);return r.width>0&&r.height>0&&s.visibility!=='hidden'&&s.display!=='none';};
+                const images=[], selected=[];
+                let busy=false;
+                for(const n of nodes){
+                    if(!visible(n))continue;
+                    const scope=chain(n);
+                    if(!/thumbnail/i.test(scope))continue;
+                    if(n.matches('tp-yt-paper-spinner[active], [role=progressbar], [aria-busy=true], ytcp-loading-spinner'))busy=true;
+                    // Custom upload tile or explicitly selected thumbnail,
+                    // never the automatically generated unselected previews.
+                    const isCustom=/custom.thumbnail|thumbnail.uploader|upload.thumbnail|uploaded.thumbnail|thumbnail.upload/i.test(scope);
+                    const isSelected=!!n.closest('[aria-selected=true],[aria-checked=true],[selected],.selected');
+                    if(!isCustom&&!isSelected)continue;
+                    if(n.tagName==='IMG'&&n.complete&&n.naturalWidth>0)images.push(n.currentSrc||n.src||'');
+                    const bg=getComputedStyle(n).backgroundImage;
+                    if(bg&&bg!=='none'&&bg.includes('url('))images.push(bg);
+                    if(isCustom&&/^(Change thumbnail|Change|Replace thumbnail|Remove thumbnail)$/i.test((n.innerText||'').trim()))
+                        selected.push((n.innerText||'').trim());
+                }
+                return JSON.stringify({images:[...new Set(images.filter(Boolean))].sort(),selected:[...new Set(selected)].sort(),busy});
+            }
+            """;
+        async Task<(string[] Images, string[] Selected, bool Busy)> PreviewAsync()
+        {
+            using var result = System.Text.Json.JsonDocument.Parse(await dialog.EvaluateAsync<string>(previewScript));
+            var root = result.RootElement;
+            return (root.GetProperty("images").EnumerateArray().Select(x => x.GetString() ?? "").ToArray(),
+                root.GetProperty("selected").EnumerateArray().Select(x => x.GetString() ?? "").ToArray(),
+                root.GetProperty("busy").GetBoolean());
+        }
+        async Task<ILocator?> FindImageInputAsync()
+        {
+            var inputs = dialog.Locator("input[type=file]");
+            var candidates = new List<ILocator>();
+            for (var i = 0; i < await inputs.CountAsync(); i++)
+            {
+                var input = inputs.Nth(i);
+                if (await input.EvaluateAsync<bool>(imagePicker)) candidates.Add(input);
+            }
+            return candidates.Count == 1 ? candidates[0] : null;
+        }
+
+        ILocator? control = null;
+        ILocator? imageInput = null;
+        for (var poll = 0; poll < 80; poll++)
         {
             ct.ThrowIfCancellationRequested();
-            var files = dialog.Locator("input[type=file]");
-            var candidates = new List<ILocator>();
-            for (var j = 0; j < await files.CountAsync(); j++)
+            foreach (var css in new[] { "#upload-thumbnail:visible", "#upload-thumbnail-button:visible",
+                "#upload-file:visible", "ytcp-thumbnail-uploader #upload-button:visible",
+                "[aria-label='Upload thumbnail']:visible", "[aria-label='Upload custom thumbnail']:visible" })
             {
-                var input = files.Nth(j);
-                var accept = (await input.GetAttributeAsync("accept") ?? "").ToLowerInvariant();
-                if (accept.Contains("image") || accept.Contains(".jpg") || accept.Contains(".png") ||
-                    await input.EvaluateAsync<bool>("el => !!el.closest('ytcp-thumbnail-uploader, ytcp-video-custom-thumbnail, ytcp-video-thumbnail-editor, ytcp-thumbnail-editor')"))
-                    candidates.Add(input);
+                var match = dialog.Locator(css);
+                if (await match.CountAsync() == 1 && await match.IsEnabledAsync()) { control = match; break; }
             }
-            if (candidates.Count > 1)
+            if (control is null)
             {
-                log?.Invoke("YouTube Flow: multiple thumbnail file inputs; no file attached.");
-                return false;
+                var labels = dialog.GetByText(new Regex(@"^\s*(Upload file|Upload thumbnail|Upload custom thumbnail|Change thumbnail)\s*$", RegexOptions.IgnoreCase));
+                var visible = new List<ILocator>();
+                for (var i = 0; i < await labels.CountAsync(); i++)
+                    if (await labels.Nth(i).IsVisibleAsync()) visible.Add(labels.Nth(i));
+                if (visible.Count == 1) control = visible[0];
             }
-            if (candidates.Count == 1)
+            imageInput = await FindImageInputAsync();
+            if (control is not null || imageInput is not null) break;
+            await Task.Delay(250, ct);
+        }
+        if (control is null && imageInput is null)
+            throw new InvalidOperationException("Studio's Upload file thumbnail control was not found. Check channel verification and the upload dialog.");
+
+        var before = await PreviewAsync();
+        var originalImages = before.Images.ToHashSet(StringComparer.Ordinal);
+        ct.ThrowIfCancellationRequested();
+        if (control is not null)
+        {
+            log?.Invoke("YouTube Flow: clicking the Studio Upload file thumbnail control.");
+            await control.ScrollIntoViewIfNeededAsync(new() { Timeout = 10000 });
+            IFileChooser? chooser = null;
+            try
             {
-                var before = await dialog.EvaluateAsync<string>(snapshot);
-                await candidates[0].SetInputFilesAsync(path, new() { Timeout = 10000 });
-                for (var poll = 0; poll < 120; poll++)
+                chooser = await page.RunAndWaitForFileChooserAsync(
+                    () => control.ClickAsync(new() { Timeout = 10000 }), new() { Timeout = 15000 });
+            }
+            catch (TimeoutException)
+            {
+                // No file was sent. Studio may mount a hidden image input
+                // after the click, or expose no native file chooser event.
+                imageInput = await FindImageInputAsync();
+                if (imageInput is null)
+                    throw new InvalidOperationException("Thumbnail Upload file was clicked but no image chooser/input appeared.");
+            }
+            if (chooser is not null)
+            {
+                if (!await chooser.Element.EvaluateAsync<bool>(imagePicker))
+                    throw new InvalidOperationException("Studio opened a chooser that was not identifiable as a thumbnail image picker.");
+                await chooser.SetFilesAsync(path, new() { Timeout = 60000 });
+            }
+            else
+                await imageInput!.SetInputFilesAsync(path, new() { Timeout = 60000 });
+        }
+        else
+        {
+            log?.Invoke("YouTube Flow: attaching the selected original image to Studio's unique thumbnail input.");
+            await imageInput!.SetInputFilesAsync(path, new() { Timeout = 60000 });
+        }
+        log?.Invoke("YouTube Flow: thumbnail file selected. Waiting for the custom thumbnail preview to finish.");
+        string? stable = null;
+        int stablePolls = 0;
+        for (var poll = 0; poll < 240; poll++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var errors = page.GetByText(new Regex(@"(?:couldn.t upload thumbnail|thumbnail upload failed|thumbnail is too large|file is too large|image is too large|file size exceeds|verify your phone number|verify your account to upload custom thumbnails)", RegexOptions.IgnoreCase));
+            for (var k = 0; k < await errors.CountAsync(); k++)
+                if (await errors.Nth(k).IsVisibleAsync())
+                    throw new InvalidOperationException("YouTube rejected the custom thumbnail: " + (await errors.Nth(k).InnerTextAsync()).Trim());
+            var after = await PreviewAsync();
+            var changed = after.Images.Where(x => !originalImages.Contains(x)).ToArray();
+            var key = string.Join("|", changed);
+            // A change in the custom/selected thumbnail preview, with the
+            // uploader no longer busy, is required before moving forward.
+            if (!after.Busy && changed.Length > 0)
+            {
+                stablePolls = key == stable ? stablePolls + 1 : 1;
+                stable = key;
+                if (stablePolls >= 4)
                 {
-                    ct.ThrowIfCancellationRequested();
-                    var errors = dialog.GetByText(new Regex(@"(?:couldn.t upload thumbnail|thumbnail upload failed|thumbnail is too large|verify your phone number)", RegexOptions.IgnoreCase));
-                    for (var k = 0; k < await errors.CountAsync(); k++)
-                        if (await errors.Nth(k).IsVisibleAsync()) return false;
-                    var after = await dialog.EvaluateAsync<string>(snapshot);
-                    if (after.Length > 0 && after != before)
-                    {
-                        // Wait for the visible preview to settle rather than
-                        // mistaking the local temporary input state for upload.
-                        await Task.Delay(1500, ct);
-                        var settled = await dialog.EvaluateAsync<string>(snapshot);
-                        if (settled.Length > 0 && settled != before)
-                        {
-                            log?.Invoke("YouTube Flow: custom thumbnail preview updated after attaching the selected file.");
-                            return true;
-                        }
-                    }
-                    await Task.Delay(500, ct);
+                    log?.Invoke("YouTube Flow: custom thumbnail preview verified.");
+                    return true;
                 }
-                await SaveEvidenceAsync(page, "Flow-Thumbnail-Unverified", log);
-                return false;
             }
+            else { stable = null; stablePolls = 0; }
             await Task.Delay(500, ct);
         }
-        await SaveEvidenceAsync(page, "Flow-Thumbnail-Input-Missing", log);
-        return false;
+        await SaveEvidenceAsync(page, "Flow-Thumbnail-Unverified", log);
+        throw new InvalidOperationException("The selected thumbnail was sent but Studio did not display a verified custom preview.");
     }
 
     private static async Task<bool> FillFlowTagsAsync(IPage page, string tags, Action<string>? log, CancellationToken ct)

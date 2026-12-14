@@ -16,6 +16,7 @@ public sealed class FlowSchedulerItem : ObservableObject
     public string VideoPath { get; init; } = "";
     public string Title { get; init; } = "";
     public string StateFile => VideoPath + ".scheduler.json";
+    public string DeletedMarker => VideoPath + ".scheduler-removed";
     public string ThumbnailPath { get; private set; } = "";
     public string SeoTitle { get; set; } = "";
     public string Description { get; set; } = "";
@@ -32,10 +33,10 @@ public sealed class FlowSchedulerItem : ObservableObject
         {
             if (!Set(ref _status, value)) return;
             Raise(nameof(CanSelect));
-            if (!CanSelect) IsChecked = false;
         }
     }
-    public bool CanSelect => Status == "Ready";
+    // Status is informational, never a permanent retry or selection lock.
+    public bool CanSelect => true;
     private bool _isChecked;
     public bool IsChecked { get => _isChecked; set => Set(ref _isChecked, value && CanSelect); }
     private ImageSource? _preview;
@@ -91,7 +92,8 @@ public sealed class FlowSchedulerItem : ObservableObject
         Tags = state.Tags ?? "";
         Hashtags = state.Hashtags ?? "";
         PinnedComment = state.PinnedComment ?? "";
-        Status = state.Status == "Ready" || state.Status == "Scheduled" ? state.Status : "Review required";
+        Status = string.IsNullOrWhiteSpace(state.Status) ? "Ready" :
+            state.Status.StartsWith("Uploading", StringComparison.OrdinalIgnoreCase) ? "Previous upload interrupted" : state.Status;
         AssignedSlot = state.AssignedSlot;
         ChannelId = state.ChannelId ?? "";
         SetThumbnail(state.ThumbnailPath ?? "");
@@ -125,6 +127,7 @@ public sealed partial class MainViewModel
     public ICommand ReadFlowChannelCommand { get; private set; } = null!;
     public ICommand CheckFlowSchedulerCommand { get; private set; } = null!;
     public ICommand ClearFlowSchedulerCommand { get; private set; } = null!;
+    public ICommand DeleteCheckedFlowSchedulerCommand { get; private set; } = null!;
     public ICommand WriteFlowSeoCommand { get; private set; } = null!;
     public ICommand RetryFlowSeoCommand { get; private set; } = null!;
     public ICommand ChooseFlowThumbnailCommand { get; private set; } = null!;
@@ -135,6 +138,7 @@ public sealed partial class MainViewModel
         RefreshFlowSchedulerCommand = new RelayCommand(RefreshFlowScheduler);
         CheckFlowSchedulerCommand = new RelayCommand(() => AllFlowSchedulerChecked = true);
         ClearFlowSchedulerCommand = new RelayCommand(() => AllFlowSchedulerChecked = false);
+        DeleteCheckedFlowSchedulerCommand = new RelayCommand(DeleteCheckedFlowSchedulerItems);
         ReadFlowChannelCommand = new AsyncCommand(() => RunFlowSchedulerJobAsync("Read YouTube channel", async () =>
         {
             var result = await ReadFlowChannelAsync();
@@ -200,6 +204,33 @@ public sealed partial class MainViewModel
         });
     }
 
+    private void DeleteCheckedFlowSchedulerItems()
+    {
+        if (JobRunning || _flowSchedulerBusy) return;
+        var checkedItems = FlowSchedulerItems.Where(i => i.IsChecked).ToArray();
+        if (checkedItems.Length == 0) { FlowSchedulerStatus = "Check the videos you want to remove."; return; }
+        if (MessageBox.Show("Remove " + checkedItems.Length + " checked video(s) from the Scheduler list?\n\n" +
+            "Original videos, thumbnails, SEO files and YouTube uploads/drafts will NOT be deleted.\n" +
+            "Removed entries stay hidden on refresh.", "Delete checked scheduler entries",
+            MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+        var removed = 0;
+        var failed = 0;
+        foreach (var item in checkedItems)
+        {
+            try
+            {
+                // Persist removal so a directory rescan cannot re-add it.
+                File.WriteAllText(item.DeletedMarker, DateTimeOffset.Now.ToString("O"));
+                FlowSchedulerItems.Remove(item);
+                removed++;
+            }
+            catch (Exception ex) { failed++; Log("Scheduler remove failed: " + ex.Message); }
+        }
+        Raise(nameof(AllFlowSchedulerChecked));
+        FlowSchedulerStatus = $"Removed {removed} checked entries from the Scheduler. Original files and YouTube uploads were retained." +
+            (failed > 0 ? $" {failed} entries could not be removed." : "");
+    }
+
     public void RefreshFlowScheduler()
     {
         if (JobRunning || _flowSchedulerBusy) return;
@@ -215,7 +246,7 @@ public sealed partial class MainViewModel
                 {
                     try
                     {
-                        if (new FileInfo(video).Length == 0) continue;
+                        if (new FileInfo(video).Length == 0 || File.Exists(video + ".scheduler-removed")) continue;
                         var name = Path.GetFileNameWithoutExtension(video);
                         var fingerprint = name["youtube-flow-sources-".Length..];
                         var manifest = Path.Combine(Path.GetDirectoryName(video)!, "stock-sources-" + fingerprint + ".json");
@@ -236,11 +267,12 @@ public sealed partial class MainViewModel
                                     .OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
                                 if (thumb is not null) item.SetThumbnail(thumb);
                             }
-                            // Existing Publishing entries may have been sent separately.
-                            if (PublishingQueue.Any(q => q.VideoPath.Equals(item.VideoPath, StringComparison.OrdinalIgnoreCase) &&
+                            // Publishing history is informational; do not lock
+                            // a scheduler item based on another tab's status.
+                            if (item.Status == "Ready" && PublishingQueue.Any(q => q.VideoPath.Equals(item.VideoPath, StringComparison.OrdinalIgnoreCase) &&
                                 (q.YouTubeStatus == "Scheduled" || q.YouTubeStatus == "Published" ||
                                  q.YouTubeStatus.StartsWith("Submission attempted", StringComparison.OrdinalIgnoreCase))))
-                                item.Status = "Review required";
+                                item.Status = "Previously submitted in Publishing";
                         }
                         catch (Exception ex)
                         {
@@ -258,7 +290,7 @@ public sealed partial class MainViewModel
             FlowSchedulerItems.Clear();
             foreach (var item in found) FlowSchedulerItems.Add(item);
             Raise(nameof(AllFlowSchedulerChecked));
-            FlowSchedulerStatus = $"{found.Count} completed YouTube Flow export(s); {found.Count(i => i.CanSelect)} ready. Click a thumbnail to replace it.";
+            FlowSchedulerStatus = $"{found.Count} completed YouTube Flow export(s). All entries are selectable. Click a thumbnail to replace it.";
         }
         catch (Exception ex) { FlowSchedulerStatus = "Video scan failed: " + ex.Message; Log(FlowSchedulerStatus); }
     }
@@ -390,10 +422,8 @@ public sealed partial class MainViewModel
         await GenerateFlowSeoBatchAsync(items, false);
         var schedule = await ReadFlowChannelAsync();
         var titles = schedule.ScheduledTitles.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        if (items.Any(i => titles.Contains(i.SeoTitle) || titles.Contains(i.Title)))
-            throw new InvalidOperationException("A selected title already appears in the channel's scheduled videos. Review duplicates before proceeding.");
-        if (items.Select(i => i.SeoTitle).Distinct(StringComparer.OrdinalIgnoreCase).Count() != items.Length)
-            throw new InvalidOperationException("Two selected videos have the same SEO title. Select only one or retry SEO.");
+        var possibleDuplicates = items.Any(i => i.Status != "Ready" || titles.Contains(i.SeoTitle) || titles.Contains(i.Title)) ||
+            items.Select(i => i.SeoTitle).Distinct(StringComparer.OrdinalIgnoreCase).Count() != items.Length;
         var latest = schedule.Latest;
         foreach (var item in items)
         {
@@ -406,7 +436,8 @@ public sealed partial class MainViewModel
         if (items.Length > 12) preview += "\n... and " + (items.Length - 12) + " more";
         if (MessageBox.Show("Schedule " + items.Length + " selected videos on channel " + schedule.ChannelId +
             "?\n\n" + preview + "\n\nYou confirm the audience setting, metadata, thumbnails and rights. " +
-            "Each video will remain private until its scheduled time. The batch stops on any unverified upload.",
+            "Each video will remain private until its scheduled time. The batch stops on any unverified upload." +
+            (possibleDuplicates ? "\n\nSome items have previous attempts or matching titles. Continuing starts a new upload; review or delete old drafts/uploads in Studio yourself to avoid duplicates." : ""),
             "Confirm YouTube Flow scheduling", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
         { FlowSchedulerStatus = "Scheduling canceled before any upload."; return; }
 
@@ -420,8 +451,9 @@ public sealed partial class MainViewModel
                 if (item.AssignedSlot is not { } slot || slot <= DateTimeOffset.Now.AddMinutes(20))
                     throw new InvalidOperationException("Assigned posting time is now too close. Refresh the channel and start again for remaining videos.");
                 item.ChannelId = schedule.ChannelId;
-                item.Status = "Uploading — review if interrupted";
-                // Lock BEFORE calling browser, including if app is force-closed.
+                item.Status = "Uploading";
+                // Persist progress before starting the browser operation; the
+                // user may explicitly select and retry any item afterward.
                 item.Save();
                 FlowSchedulerStatus = $"Scheduling {completed + 1}/{items.Length}: {item.SeoTitle} → {item.SlotDisplay}";
                 string result;
@@ -453,7 +485,7 @@ public sealed partial class MainViewModel
                 }
                 catch
                 {
-                    item.Status = "Review required";
+                    item.Status = "Upload incomplete — retry available";
                     item.Save();
                     throw;
                 }
