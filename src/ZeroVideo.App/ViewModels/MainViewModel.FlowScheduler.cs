@@ -418,7 +418,12 @@ public sealed partial class MainViewModel
             // Generate from the original YouTube Flow video title, not the
             // rewritten SEO title. Do not modify the user's previous image
             // until a new full-resolution thumbnail has been saved.
-            await _chat.GenerateSchedulerThumbnailAsync(item.Title, Settings, destination, Log, _cts.Token);
+            await _chat.GenerateSchedulerThumbnailAsync(item.Title, Settings, destination, message =>
+            {
+                Log(message);
+                FlowSchedulerStatus = $"Thumbnail {completed + 1}/{items.Length}: {message}";
+            }, _cts.Token, recoverUnassigned: item.ThumbnailPreview is null);
+            FlowSchedulerStatus = $"Thumbnail {completed + 1}/{items.Length}: downloaded; assigning to {item.Title}.";
             var test = new FlowSchedulerItem();
             test.SetThumbnail(destination);
             if (test.ThumbnailPreview is null)
@@ -427,6 +432,7 @@ public sealed partial class MainViewModel
             item.Save();
             completed++;
             Log("Scheduler thumbnail saved for " + item.Title + ": " + destination);
+            FlowSchedulerStatus = $"Thumbnail {completed}/{items.Length} saved and assigned: {item.Title}";
         }
         FlowSchedulerStatus = $"Thumbnails saved for {completed}/{items.Length} checked videos using the designated conversation only.";
     }

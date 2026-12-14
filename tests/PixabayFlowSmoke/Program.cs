@@ -43,6 +43,7 @@ try
     await VerifyFlowScheduleCommitAsync();
     await VerifyFlowSchedulePendingChecksAsync();
     await VerifySchedulerThumbnailSendAsync();
+    await VerifySchedulerThumbnailCaptureAsync();
     await VerifyPixabayNarrationTopicFiltering();
     VerifyRightsReviewedScreencapImport();
     await VerifyChatGptArtworkMixedIntoChronologicalScenes();
@@ -149,6 +150,51 @@ void VerifyFluxScenePrompts()
     Console.WriteLine("PASS: FLUX scene-focused prompts and conditional anatomy");
 }
 
+async Task VerifySchedulerThumbnailCaptureAsync()
+{
+    using var playwright = await Microsoft.Playwright.Playwright.CreateAsync();
+    await using var browser = await playwright.Chromium.LaunchAsync(new(){Channel="msedge",Headless=true});
+    var page = await browser.NewPageAsync();
+    await page.SetContentAsync("""
+        <main>
+          <article data-testid="conversation-turn-1"><div data-message-author-role="user" data-message-id="old">make me a thumbnail for "Other title"</div></article>
+          <article data-testid="conversation-turn-2"><div data-message-author-role="assistant"></div><img id="older" width="512" height="288"></article>
+          <article data-testid="conversation-turn-3"><div data-message-author-role="user" data-message-id="new">make me a thumbnail for "Test title"</div></article>
+          <article data-testid="conversation-turn-4"><div data-message-author-role="assistant"></div><div class="image-block"><img id="generated" width="512" height="288"></div></article>
+        </main>
+        <script>
+          for(const [id,color] of [['older','red'],['generated','blue']]){
+            const canvas=document.createElement('canvas');canvas.width=1024;canvas.height=576;
+            const ctx=canvas.getContext('2d');ctx.fillStyle=color;ctx.fillRect(0,0,1024,576);
+            document.getElementById(id).src=canvas.toDataURL('image/png');
+          }
+        </script>
+        """);
+    await page.Locator("#generated").EvaluateAsync("el => el.decode()");
+    var prompt=ChatGptBrowserService.BuildSchedulerThumbnailPrompt("Test title");
+    var oldIds=new HashSet<string>{"old"};
+    var candidate=await ChatGptBrowserService.FindSchedulerThumbnailCandidateAsync(page,prompt,1,oldIds);
+    Check(candidate is not null && await candidate.GetAttributeAsync("id")=="generated",
+        "Capture the generated image outside the assistant text node, never an older image.");
+    var previous=await ChatGptBrowserService.FindSchedulerThumbnailCandidateAsync(page,prompt,2,new HashSet<string>{"old","new"});
+    Check(previous is null,"A previous reply cannot be used for a newly submitted prompt.");
+    var recover=await ChatGptBrowserService.FindSchedulerThumbnailCandidateAsync(page,prompt,2,new HashSet<string>{"old","new"},true);
+    Check(recover is not null && await recover.GetAttributeAsync("id")=="generated",
+        "An unassigned image from the exact latest prompt can be recovered without regenerating.");
+    Check(await ChatGptBrowserService.FindSchedulerThumbnailCandidateAsync(page,"make me a thumbnail for \"Other title\"",2,new HashSet<string>{"old","new"},true) is null,
+        "Recovery must never assign an image from a different title.");
+    var destination=Path.Combine(baseDir,"scheduler-thumbnail-capture.png");
+    var saved=await ChatGptImageAssetSaver.TrySaveSchedulerThumbnailAsync(page,candidate!,destination,Console.WriteLine,CancellationToken.None);
+    Check(saved && File.Exists(destination) && new FileInfo(destination).Length>0,
+        "Save the matched generated image as a real local PNG even when the old file-size threshold rejects it.");
+    var bytes=File.ReadAllBytes(destination);
+    Check(bytes.Length>=24 && bytes.Take(8).SequenceEqual(new byte[]{137,80,78,71,13,10,26,10}) &&
+        System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(16,4))==1024 &&
+        System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(20,4))==576,
+        "The saved thumbnail retains the native resolution and PNG file format.");
+    await page.CloseAsync();
+}
+
 async Task VerifySchedulerThumbnailSendAsync()
 {
     using var playwright = await Microsoft.Playwright.Playwright.CreateAsync();
@@ -220,7 +266,7 @@ async Task VerifyFlowSchedulePendingChecksAsync()
           document.querySelector('#acknowledge').addEventListener('click',()=>{
             window.ackClicks++;
             document.querySelector('#notice').hidden=true;
-            document.querySelector('ytcp-uploads-dialog').hidden=true;
+            document.querySelector('ytcp-uploads-dialog').remove();
           });
         </script>
         """);
@@ -269,7 +315,7 @@ async Task VerifyFlowScheduleCommitAsync()
           document.querySelector('#done-button').addEventListener('click',()=>{
             if(!menu.hidden)return;
             window.scheduled++;
-            document.querySelector('ytcp-uploads-dialog').hidden=true;
+            document.querySelector('ytcp-uploads-dialog').remove();
           });
         </script>
         """);
