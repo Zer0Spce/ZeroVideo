@@ -1535,50 +1535,66 @@ public sealed class YouTubeShortsPublishService(BrowserSession browser)
         }
     }
 
+    private static ILocator FlowCheckingNoticeHeading(IPage page) =>
+        page.GetByText(new Regex(@"^\s*We['’]re still checking your content\s*[.!]?\s*$", RegexOptions.IgnoreCase));
+
+    private static async Task<bool> FlowCheckingNoticeVisibleAsync(IPage page)
+    {
+        var heading = FlowCheckingNoticeHeading(page);
+        for (var i = 0; i < await heading.CountAsync(); i++)
+            if (await heading.Nth(i).IsVisibleAsync()) return true;
+        return false;
+    }
+
     private static async Task<ILocator?> FindFlowCheckingAcknowledgementAsync(IPage page)
     {
-        // Only acknowledge the specific pending-checks notice shown AFTER
-        // Schedule. Never click an unrelated Got it, copyright claim,
-        // restriction, or policy warning elsewhere in Studio.
-        var heading = page.GetByText(new Regex(@"^\s*We['’]re still checking your content\s*$", RegexOptions.IgnoreCase));
-        var headingVisible = false;
-        for (var i = 0; i < await heading.CountAsync(); i++)
-            if (await heading.Nth(i).IsVisibleAsync()) { headingVisible = true; break; }
-        if (!headingVisible) return null;
-        var buttons = page.GetByRole(AriaRole.Button, new() { Name = "Got it", Exact = true });
-        var matches = new List<ILocator>();
-        for (var i = 0; i < await buttons.CountAsync(); i++)
+        if (!await FlowCheckingNoticeVisibleAsync(page)) return null;
+        // Studio's acknowledgement can be a custom ytcp-button, not a native
+        // button with an accessible role. Use the exact visible text first
+        // within the matching dialog; do not depend on its internal ancestry.
+        var noticeName = new Regex(@"We['’]re still checking your content", RegexOptions.IgnoreCase);
+        var buttonName = new Regex(@"^\s*Got it\s*$", RegexOptions.IgnoreCase);
+        var modals = page.Locator("tp-yt-paper-dialog, ytcp-dialog, ytcp-confirmation-dialog, [role=dialog], [role=alertdialog], dialog")
+            .Filter(new() { HasText = noticeName });
+        for (var i = 0; i < await modals.CountAsync(); i++)
         {
-            var button = buttons.Nth(i);
-            if (!await button.IsVisibleAsync() || !await button.IsEnabledAsync()) continue;
-            // Match a common, local modal ancestor, including shadow DOM.
-            // Stop before the underlying upload wizard or page body.
-            var belongsToNotice = await button.EvaluateAsync<bool>(
-                """
-                el => {
-                    const normalize=s=>(s||'').replace(/[’]/g,"'").replace(/\s+/g,' ').trim().toLowerCase();
-                    const visible=n=>{const r=n.getBoundingClientRect(),s=getComputedStyle(n);return r.width>0&&r.height>0&&s.visibility!=='hidden'&&s.display!=='none';};
-                    for(let n=el.parentElement||el.getRootNode()?.host;n;n=n.parentElement||n.getRootNode()?.host||null){
-                        if(['body','html','ytcp-uploads-dialog'].includes(n.localName))break;
-                        const nodes=[];
-                        const walk=root=>{
-                            for(const c of root.children||[]){
-                                nodes.push(c);walk(c);if(c.shadowRoot)walk(c.shadowRoot);
-                            }
-                        };
-                        walk(n);if(n.shadowRoot)walk(n.shadowRoot);
-                        const hasHeading=nodes.some(c=>visible(c)&&normalize(c.innerText||c.textContent)==="we're still checking your content");
-                        if(!hasHeading)continue;
-                        const noticeText=normalize(nodes.filter(c=>visible(c)).map(c=>c.innerText||c.textContent||'').join(' '));
-                        return noticeText.includes('before') && (noticeText.includes('published')||noticeText.includes('publishing')) &&
-                            (noticeText.includes('checks')||noticeText.includes('checking'));
-                    }
-                    return false;
-                }
-                """);
-            if (belongsToNotice) matches.Add(button);
+            var modal = modals.Nth(i);
+            if (!await modal.IsVisibleAsync()) continue;
+            var exact = modal.GetByText(buttonName);
+            var visible = new List<ILocator>();
+            for (var j = 0; j < await exact.CountAsync(); j++)
+                if (await exact.Nth(j).IsVisibleAsync()) visible.Add(exact.Nth(j));
+            if (visible.Count == 1) return visible[0];
         }
-        return matches.Count == 1 ? matches[0] : null;
+        // Some Studio versions put the notice in a generic overlay without
+        // a dialog role. The specific visible heading plus a unique exact
+        // Got it label is sufficient, even inside the upload wizard.
+        var labels = page.GetByText(buttonName);
+        var candidates = new List<ILocator>();
+        for (var i = 0; i < await labels.CountAsync(); i++)
+            if (await labels.Nth(i).IsVisibleAsync()) candidates.Add(labels.Nth(i));
+        if (candidates.Count == 1) return candidates[0];
+
+        // With more than one label, only accept the one in the same visible
+        // overlay region as the notice heading, not a background button.
+        var headings = FlowCheckingNoticeHeading(page);
+        var nearby = new List<ILocator>();
+        for (var i = 0; i < await headings.CountAsync(); i++)
+        {
+            var heading = headings.Nth(i);
+            if (!await heading.IsVisibleAsync()) continue;
+            var hb = await heading.BoundingBoxAsync();
+            if (hb is null) continue;
+            foreach (var candidate in candidates)
+            {
+                var cb = await candidate.BoundingBoxAsync();
+                if (cb is null) continue;
+                if (cb.Y >= hb.Y + hb.Height - 2 && cb.Y - hb.Y <= 450 &&
+                    cb.X >= hb.X - 80 && cb.X <= hb.X + Math.Max(hb.Width, 500))
+                    nearby.Add(candidate);
+            }
+        }
+        return nearby.Count == 1 ? nearby[0] : null;
     }
 
     internal static async Task<string> SubmitFlowScheduleAsync(IPage page, DateTimeOffset slot, Action<string>? log, CancellationToken ct)
@@ -1605,39 +1621,56 @@ public sealed class YouTubeShortsPublishService(BrowserSession browser)
         catch (PlaywrightException ex)
         {
             log?.Invoke("Schedule click outcome uncertain: " + ex.Message.Split('\n')[0]);
-            return "YouTube: SUBMISSION_ATTEMPTED; checking the live Content list for the exact assigned slot.";
+            // The click may have opened the confirmation before the browser
+            // reported an error. Check this page for Got it before leaving.
         }
-        // Studio can display a pending-checks notice after the Schedule
-        // click. Acknowledge only that exact dialog once, then allow the
-        // existing submission to complete. Never click Schedule twice.
-        var acknowledged = false;
-        for (var poll = 0; poll < 60; poll++)
+        // Complete the existing submission on the upload page BEFORE
+        // opening Content. If a click is ignored, retry only while the
+        // exact same pending-checks notice is visibly still open.
+        var ackAttempts = 0;
+        var nextAck = DateTime.UtcNow;
+        for (var poll = 0; poll < 100; poll++)
         {
             ct.ThrowIfCancellationRequested();
-            if (!acknowledged)
+            if (await FlowCheckingNoticeVisibleAsync(page))
             {
-                var gotIt = await FindFlowCheckingAcknowledgementAsync(page);
-                if (gotIt is not null)
+                if (ackAttempts < 3 && DateTime.UtcNow >= nextAck)
                 {
-                    ct.ThrowIfCancellationRequested();
-                    acknowledged = true;
-                    log?.Invoke("YouTube Flow: acknowledging Studio's 'We're still checking your content' notice with Got it.");
-                    try { await gotIt.ClickAsync(new() { Timeout = 5000, NoWaitAfter = true }); }
-                    catch (PlaywrightException ex)
+                    var gotIt = await FindFlowCheckingAcknowledgementAsync(page);
+                    if (gotIt is not null)
                     {
-                        log?.Invoke("YouTube Flow: Got it click outcome uncertain: " + ex.Message.Split('\n')[0]);
-                        break;
+                        ct.ThrowIfCancellationRequested();
+                        await page.BringToFrontAsync();
+                        if (!await FlowCheckingNoticeVisibleAsync(page)) continue;
+                        ackAttempts++;
+                        nextAck = DateTime.UtcNow.AddSeconds(2);
+                        log?.Invoke("YouTube Flow: clicking the visible Got it button (attempt " + ackAttempts + ").");
+                        try
+                        {
+                            // The text itself is a reliable click target for
+                            // both native buttons and Studio custom elements.
+                            await gotIt.ClickAsync(new() { Timeout = 5000 });
+                        }
+                        catch (PlaywrightException ex)
+                        {
+                            log?.Invoke("YouTube Flow: Got it click interrupted: " + ex.Message.Split('\n')[0]);
+                        }
                     }
-                    // Give Studio time to complete the original Schedule
-                    // request after acknowledgement, not its content checks.
-                    poll = 0;
-                    await Task.Delay(250, ct);
-                    continue;
                 }
+                await Task.Delay(250, ct);
+                continue;
             }
             if (await dialog.CountAsync() == 0 || !await dialog.IsVisibleAsync())
+            {
+                if (ackAttempts > 0) log?.Invoke("YouTube Flow: Got it popup closed; original upload submission completed its UI handoff.");
                 return "YouTube: SUBMISSION_ATTEMPTED; upload dialog closed after Schedule. Verifying Content.";
+            }
             await Task.Delay(250, ct);
+        }
+        if (await FlowCheckingNoticeVisibleAsync(page))
+        {
+            await SaveEvidenceAsync(page, "Flow-Got-It-Notice-Still-Open", log);
+            return "YouTube: NOT_SUBMITTED; Schedule was clicked but the Got it confirmation remains open. Complete that confirmation in Studio before retrying.";
         }
         await SaveEvidenceAsync(page, "Flow-Schedule-Dialog-Still-Open", log);
         log?.Invoke("YouTube Flow: Schedule was clicked but the upload dialog is still open; the click is not a confirmed submission.");

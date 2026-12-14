@@ -42,6 +42,7 @@ try
     await VerifyTextSendConfirmationAsync();
     await VerifyFlowScheduleCommitAsync();
     await VerifyFlowSchedulePendingChecksAsync();
+    await VerifyFlowScheduleCustomGotItAsync();
     await VerifySchedulerThumbnailSendAsync();
     await VerifySchedulerThumbnailCaptureAsync();
     await VerifyPixabayNarrationTopicFiltering();
@@ -233,6 +234,50 @@ async Task VerifySchedulerThumbnailSendAsync()
         await page.EvaluateAsync<int>("window.sent")==1 &&
         await page.EvaluateAsync<string>("window.lastPrompt")==prompt && guards>1,
         "Retry an ignored Send click, submit the exact unmodified prompt once, and verify thread guards throughout.");
+    await page.CloseAsync();
+}
+
+async Task VerifyFlowScheduleCustomGotItAsync()
+{
+    using var playwright = await Microsoft.Playwright.Playwright.CreateAsync();
+    await using var browser = await playwright.Chromium.LaunchAsync(new(){Channel="msedge",Headless=true});
+    var page = await browser.NewPageAsync();
+    await page.SetContentAsync("""
+        <button id="unrelated">Got it</button>
+        <ytcp-uploads-dialog style="display:block">
+          <ytcp-video-visibility-select style="display:block">
+            <button id="datepicker-trigger">Dec 15, 2026</button>
+            <input id="time-of-day-trigger" value="11:00 PM" aria-expanded="false">
+          </ytcp-video-visibility-select>
+          <button id="done-button">Schedule</button>
+          <div id="overlay" hidden style="position:fixed;top:30%;left:30%;width:400px;background:white;padding:24px;border:1px solid">
+            <h2>We’re still checking your content</h2>
+            <p>Come back before your video is published.</p>
+            <ytcp-button id="custom-ack" style="display:block;width:80px;cursor:pointer"><span>Got it</span></ytcp-button>
+          </div>
+        </ytcp-uploads-dialog>
+        <script>
+          window.scheduleClicks=0;window.ackClicks=0;window.unrelatedClicks=0;
+          document.querySelector('#unrelated').addEventListener('click',()=>window.unrelatedClicks++);
+          document.querySelector('#done-button').addEventListener('click',()=>{
+            window.scheduleClicks++;
+            setTimeout(()=>document.querySelector('#overlay').hidden=false,500);
+          });
+          document.querySelector('#custom-ack').addEventListener('click',()=>{
+            window.ackClicks++;
+            if(window.ackClicks===1)return;
+            document.querySelector('ytcp-uploads-dialog').remove();
+          });
+        </script>
+        """);
+    var slot = new DateTimeOffset(2026,12,15,23,0,0,TimeSpan.FromHours(8));
+    var result = await YouTubeShortsPublishService.SubmitFlowScheduleAsync(page,slot,Console.WriteLine,CancellationToken.None);
+    Check(result.StartsWith("YouTube: SUBMISSION_ATTEMPTED") &&
+        await page.EvaluateAsync<int>("window.scheduleClicks")==1 &&
+        await page.EvaluateAsync<int>("window.ackClicks")==2 &&
+        await page.EvaluateAsync<int>("window.unrelatedClicks")==0 &&
+        await page.Locator("ytcp-uploads-dialog").IsHiddenAsync(),
+        "Click a custom Got it text inside the upload wizard, retry an ignored click, and never click Schedule twice.");
     await page.CloseAsync();
 }
 
