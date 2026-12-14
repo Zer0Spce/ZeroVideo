@@ -78,9 +78,11 @@ public partial class MainWindow : Window
             _vm.FlowSchedulerReadToken = box.Password;
     }
 
-    private void OnFlowSchedulerSelected(object sender, RoutedEventArgs e)
+    private void OnMainTabSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (ReferenceEquals(sender, e.Source) && IsLoaded)
+        if (ReferenceEquals(sender, e.Source) && IsLoaded &&
+            MainTabs.SelectedItem is TabItem selected &&
+            string.Equals(selected.Header?.ToString(), "YouTube Scheduler", StringComparison.Ordinal))
             _vm.RefreshFlowScheduler();
     }
 

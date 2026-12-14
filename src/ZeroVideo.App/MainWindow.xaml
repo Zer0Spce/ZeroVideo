@@ -51,7 +51,7 @@
       </StackPanel>
     </Grid>
 
-    <TabControl x:Name="MainTabs" Grid.Row="1">
+    <TabControl x:Name="MainTabs" Grid.Row="1" SelectionChanged="OnMainTabSelectionChanged">
       <TabItem Header="Create">
         <DockPanel>
           <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="4,7,4,4">
@@ -2462,7 +2462,7 @@
         </DockPanel>
       </TabItem>
 
-      <TabItem Header="YouTube Scheduler" Selected="OnFlowSchedulerSelected">
+      <TabItem Header="YouTube Scheduler">
         <DockPanel Margin="0,12,0,0">
           <Border DockPanel.Dock="Top" Style="{StaticResource CardBorder}" Margin="0,0,0,10">
             <StackPanel>
