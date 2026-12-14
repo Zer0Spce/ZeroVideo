@@ -99,24 +99,22 @@ public sealed class YouTubeFlowChannelReader(BrowserSession browser)
             if (browserOffset != -480 || TimeZoneInfo.Local.GetUtcOffset(DateTimeOffset.Now) != YouTubeFlowSchedulePolicy.Offset)
                 throw new InvalidOperationException("Set Windows and the dedicated browser to Philippine time (UTC+08:00) before scheduling.");
 
-            if (!string.IsNullOrWhiteSpace(readToken))
-                return await ReadUsingApiAsync(channel, readToken.Trim(), log, ct);
-            // The normal path uses the signed-in browser only, with no API token.
+            // Only Channel Content > Videos. Shorts and Live are separate
+            // content types and must not affect the long-form posting cadence.
             var videos = new List<YouTubeFlowScheduledVideo>();
             var contentUrl = "https://studio.youtube.com/channel/" + channel + "/videos/upload";
             await page.GotoAsync(contentUrl, new() { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = 90000 });
-            var tabs = await FindContentTabsAsync(page, ct);
-            foreach (var url in tabs)
+            await EnsureRegularVideosTabAsync(page, channel, ct);
+            log?.Invoke("YouTube Flow: scanning Channel Content > Videos (regular uploads only).");
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            for (var pageNumber = 0; pageNumber < 1000; pageNumber++)
             {
-                if (ChannelFromUrl(url) != channel) throw new InvalidOperationException("A Studio content tab points to another channel.");
-                await page.GotoAsync(url, new() { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = 90000 });
-                var seen = new HashSet<string>(StringComparer.Ordinal);
-                for (var pageNumber = 0; pageNumber < 1000; pageNumber++)
-                {
                     ct.ThrowIfCancellationRequested();
+                    if (!IsRegularVideosUrl(page.Url, channel))
+                        throw new InvalidOperationException("Studio left the regular Videos tab. No upload was attempted.");
                     var rows = await ReadRowsAsync(page, log, ct);
-                    if (ChannelFromUrl(page.Url) != channel)
-                        throw new InvalidOperationException("Studio switched channels during the schedule scan.");
+                    if (!IsRegularVideosUrl(page.Url, channel))
+                        throw new InvalidOperationException("Studio left the regular Videos tab during the schedule scan.");
                     if (rows.Length == 0) break;
                     var signature = RowSignature(rows);
                     if (!seen.Add(signature))
@@ -130,7 +128,9 @@ public sealed class YouTubeFlowChannelReader(BrowserSession browser)
                         // The exact date/time is exposed by the Scheduled
                         // visibility label on hover, not just the Date column.
                         var hovered = await ReadScheduledHoverAsync(page, row, log, ct);
-                        var slot = hovered ?? await ReadScheduledVideoAsync(page, row.Href, channel, ct);
+                        var slot = hovered ?? (!string.IsNullOrWhiteSpace(readToken)
+                            ? await ReadRegularVideoUsingApiAsync(page.Url, row.Href, channel, readToken.Trim(), ct)
+                            : await ReadScheduledVideoAsync(page, row.Href, channel, ct));
                         log?.Invoke("YouTube Flow: scheduled upload detected — " + row.Title + " — " + YouTubeFlowSchedulePolicy.Format(slot));
                         videos.Add(new(row.Title, slot));
                     }
@@ -151,7 +151,6 @@ public sealed class YouTubeFlowChannelReader(BrowserSession browser)
                     }
                     if (!changed) throw new InvalidOperationException("Studio did not advance to its next content page.");
                     if (pageNumber == 999) throw new InvalidOperationException("Studio content scan reached its safety limit.");
-                }
             }
             log?.Invoke("YouTube Flow Scheduler: channel " + channel + "; " + videos.Count + " scheduled video(s) found.");
             return new(channel, videos.ToArray());
@@ -167,65 +166,38 @@ public sealed class YouTubeFlowChannelReader(BrowserSession browser)
 
     private static readonly HttpClient ReadHttp = new() { Timeout = TimeSpan.FromSeconds(90) };
 
-    // Optional, explicit read-only OAuth path. No token is stored or logged.
-    // The uploads playlist and videos.list status.publishAt provide exact UTC
-    // timestamps. Check the authenticated owner against the Studio channel.
-    private static async Task<YouTubeFlowChannelSchedule> ReadUsingApiAsync(string expectedChannel,
-        string token, Action<string>? log, CancellationToken ct)
+    // Optional OAuth fallback is scoped to the exact regular video already
+    // identified on the Videos tab, never the channel-wide uploads playlist
+    // (which would include Shorts and streams).
+    private static async Task<DateTimeOffset> ReadRegularVideoUsingApiAsync(
+        string listUrl, string href, string expectedChannel, string token, CancellationToken ct)
     {
-        async Task<JsonDocument> GetAsync(string resource)
-        {
-            using var request = new HttpRequestMessage(HttpMethod.Get,
-                "https://www.googleapis.com/youtube/v3/" + resource);
-            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
-            using var response = await ReadHttp.SendAsync(request, ct);
-            if (!response.IsSuccessStatusCode)
-                throw new InvalidOperationException("YouTube schedule read failed (HTTP " + (int)response.StatusCode +
-                    "). Supply a valid OAuth token with youtube.readonly or broader read access, or clear the token to use Studio.");
-            return JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
-        }
-        using var channels = await GetAsync("channels?part=contentDetails&mine=true&maxResults=50");
-        var match = channels.RootElement.GetProperty("items").EnumerateArray()
-            .FirstOrDefault(c => c.GetProperty("id").GetString() == expectedChannel);
-        if (match.ValueKind != JsonValueKind.Object)
-            throw new InvalidOperationException("OAuth token is not authorized for the signed-in Studio channel.");
-        var uploads = match.GetProperty("contentDetails").GetProperty("relatedPlaylists").GetProperty("uploads").GetString();
-        if (string.IsNullOrWhiteSpace(uploads))
-            throw new InvalidOperationException("YouTube did not return the current channel's uploads playlist.");
-        var result = new List<YouTubeFlowScheduledVideo>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        string? pageToken = null;
-        var pages = new HashSet<string>(StringComparer.Ordinal);
-        do
-        {
-            ct.ThrowIfCancellationRequested();
-            if (!pages.Add(pageToken ?? "")) throw new InvalidOperationException("YouTube API pagination repeated.");
-            using var playlist = await GetAsync("playlistItems?part=contentDetails&maxResults=50&playlistId=" +
-                Uri.EscapeDataString(uploads) + (string.IsNullOrEmpty(pageToken) ? "" : "&pageToken=" + Uri.EscapeDataString(pageToken)));
-            var ids = playlist.RootElement.GetProperty("items").EnumerateArray()
-                .Select(x => x.GetProperty("contentDetails").GetProperty("videoId").GetString())
-                .Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x!).Where(seen.Add).ToArray();
-            if (ids.Length > 0)
-            {
-                using var data = await GetAsync("videos?part=snippet,status&id=" + Uri.EscapeDataString(string.Join(",", ids)));
-                foreach (var item in data.RootElement.GetProperty("items").EnumerateArray())
-                {
-                    var snippet = item.GetProperty("snippet");
-                    if (snippet.GetProperty("channelId").GetString() != expectedChannel)
-                        throw new InvalidOperationException("Unexpected channel in YouTube API response.");
-                    var status = item.GetProperty("status");
-                    if (status.GetProperty("privacyStatus").GetString() != "private" ||
-                        !status.TryGetProperty("publishAt", out var time)) continue;
-                    if (!DateTimeOffset.TryParse(time.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var slot))
-                        throw new InvalidOperationException("A scheduled video returned an invalid publishAt timestamp.");
-                    if (slot > DateTimeOffset.Now)
-                        result.Add(new(snippet.GetProperty("title").GetString() ?? "", slot.ToOffset(YouTubeFlowSchedulePolicy.Offset)));
-                }
-            }
-            pageToken = playlist.RootElement.TryGetProperty("nextPageToken", out var next) ? next.GetString() : null;
-        } while (!string.IsNullOrEmpty(pageToken));
-        log?.Invoke("YouTube Flow Scheduler: exact schedule read through owner-authorized YouTube Data API; " + result.Count + " scheduled video(s).");
-        return new(expectedChannel, result.ToArray());
+        if (string.IsNullOrWhiteSpace(href))
+            throw new InvalidOperationException("Cannot verify the exact scheduled video without its Studio link.");
+        var uri = new Uri(new Uri(listUrl), href);
+        var id = Regex.Match(uri.AbsolutePath, @"^/video/([A-Za-z0-9_-]+)/edit/?$");
+        if (uri.Host != "studio.youtube.com" || !id.Success)
+            throw new InvalidOperationException("Unexpected Studio video details link.");
+        using var request = new HttpRequestMessage(HttpMethod.Get,
+            "https://www.googleapis.com/youtube/v3/videos?part=snippet,status&id=" +
+            Uri.EscapeDataString(id.Groups[1].Value));
+        request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+        using var response = await ReadHttp.SendAsync(request, ct);
+        if (!response.IsSuccessStatusCode)
+            throw new InvalidOperationException("YouTube schedule read failed (HTTP " + (int)response.StatusCode + "). Check the optional read token.");
+        using var data = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+        var items = data.RootElement.GetProperty("items");
+        if (items.GetArrayLength() != 1)
+            throw new InvalidOperationException("YouTube did not return the selected scheduled video.");
+        var item = items[0];
+        var status = item.GetProperty("status");
+        if (item.GetProperty("id").GetString() != id.Groups[1].Value ||
+            item.GetProperty("snippet").GetProperty("channelId").GetString() != expectedChannel ||
+            status.GetProperty("privacyStatus").GetString() != "private" ||
+            !status.TryGetProperty("publishAt", out var time) ||
+            !DateTimeOffset.TryParse(time.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var slot))
+            throw new InvalidOperationException("The optional API did not confirm the exact scheduled video, channel and timestamp.");
+        return slot.ToOffset(YouTubeFlowSchedulePolicy.Offset);
     }
 
     public static string ChannelFromUrl(string url)
@@ -235,34 +207,46 @@ public sealed class YouTubeFlowChannelReader(BrowserSession browser)
         return match.Success ? match.Groups[1].Value : "";
     }
 
-    private static async Task<string[]> FindContentTabsAsync(IPage page, CancellationToken ct)
+    public static bool IsRegularVideosUrl(string url, string channel)
     {
-        // Studio uses /videos/upload and /videos/short for the Videos/Shorts tabs.
-        // Inspect the actual tab links instead of guessing which ones exist.
+        return Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
+            uri.Scheme == Uri.UriSchemeHttps && uri.Host == "studio.youtube.com" &&
+            uri.AbsolutePath.TrimEnd('/').Equals("/channel/" + channel + "/videos/upload", StringComparison.Ordinal);
+    }
+
+    private static async Task EnsureRegularVideosTabAsync(IPage page, string channel, CancellationToken ct)
+    {
+        // The direct /videos/upload route is the regular Videos list. If
+        // Studio restores its last-selected tab, select ONLY the Videos link.
         for (var i = 0; i < 100; i++)
         {
             ct.ThrowIfCancellationRequested();
-            var urls = await page.EvaluateAsync<string[]>("() => [...new Set([...document.querySelectorAll('a[href]')].map(a=>a.href).filter(h=>/\\/channel\\/UC[\\w-]+\\/videos\\/(upload|short)(?:[?#]|$)/.test(h)).map(h=>h.split('?')[0].split('#')[0]))]");
-            if (urls.Any(u => u.EndsWith("/videos/upload", StringComparison.Ordinal)))
+            if (IsRegularVideosUrl(page.Url, channel))
             {
-                // Shorts may not appear on channels with no Shorts. If the
-                // visible tab exists but is not a link, resolve its known route.
-                var shortTab = page.GetByRole(AriaRole.Tab, new() { Name = "Shorts", Exact = true });
-                if (!urls.Any(u => u.EndsWith("/videos/short", StringComparison.Ordinal)) &&
-                    await shortTab.CountAsync() > 0)
-                    urls = urls.Append(urls.First(u => u.EndsWith("/videos/upload", StringComparison.Ordinal)).Replace("/videos/upload", "/videos/short")).ToArray();
-                return urls;
+                var rows = await SnapshotRowsAsync(page);
+                if ((rows.Length > 0 || await HasEmptyListAsync(page)) && IsRegularVideosUrl(page.Url, channel))
+                    return;
             }
-            var rows = await SnapshotRowsAsync(page);
-            if (rows.Length > 0 || await HasEmptyListAsync(page))
+            else if (ChannelFromUrl(page.Url) == channel && i % 20 == 0)
             {
-                var root = new Uri(page.Url).GetLeftPart(UriPartial.Authority) + "/channel/" + ChannelFromUrl(page.Url) + "/videos/";
-                var shorts = page.GetByText("Shorts", new() { Exact = true });
-                return await shorts.CountAsync() > 0 ? [root + "upload", root + "short"] : [root + "upload"];
+                var regular = page.Locator("a[href*='/videos/upload']:visible");
+                if (await regular.CountAsync() == 1)
+                {
+                    var href = await regular.GetAttributeAsync("href");
+                    if (!string.IsNullOrWhiteSpace(href) &&
+                        IsRegularVideosUrl(new Uri(new Uri(page.Url), href).AbsoluteUri, channel))
+                        await regular.ClickAsync(new() { Timeout = 5000 });
+                }
+                else
+                {
+                    var tab = page.GetByRole(AriaRole.Tab, new() { Name = "Videos", Exact = true });
+                    if (await tab.CountAsync() == 1 && await tab.IsVisibleAsync())
+                        await tab.ClickAsync(new() { Timeout = 5000 });
+                }
             }
             await Task.Delay(250, ct);
         }
-        throw new InvalidOperationException("Studio content tabs did not load.");
+        throw new InvalidOperationException("Channel Content > Videos did not load. Shorts and Live are excluded from this scheduler.");
     }
 
     private sealed record StudioRow(int Index, string Title, string Visibility, string Href, string DateText);

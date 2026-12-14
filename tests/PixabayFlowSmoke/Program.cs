@@ -80,6 +80,11 @@ void VerifyFlowSchedulerCadence()
     Check(YouTubeFlowSchedulePolicy.IsKnownVisibility("Scheduled") && YouTubeFlowSchedulePolicy.IsKnownVisibility("Public") && !YouTubeFlowSchedulePolicy.IsKnownVisibility(""), "Rows must have recognizable visibility before trusting the scan.");
     Check(YouTubeFlowSchedulePolicy.IsPhilippineTimeZone("Time zone: (GMT+08:00)") && !YouTubeFlowSchedulePolicy.IsPhilippineTimeZone("GMT-08:00"), "Require Philippine timezone.");
     Check(YouTubeFlowChannelReader.ChannelFromUrl("https://studio.youtube.com/channel/UCabc123/videos/upload") == "UCabc123", "Channel identity is taken from Studio.");
+    Check(YouTubeFlowChannelReader.IsRegularVideosUrl("https://studio.youtube.com/channel/UCabc123/videos/upload", "UCabc123"), "Scheduler must read the regular Videos tab.");
+    Check(YouTubeFlowChannelReader.IsRegularVideosUrl("https://studio.youtube.com/channel/UCabc123/videos/upload?sort=dd", "UCabc123"), "Regular Videos query parameters are permitted.");
+    Check(!YouTubeFlowChannelReader.IsRegularVideosUrl("https://studio.youtube.com/channel/UCabc123/videos/short", "UCabc123"), "Shorts must never enter the long-form schedule scan.");
+    Check(!YouTubeFlowChannelReader.IsRegularVideosUrl("https://studio.youtube.com/channel/UCabc123/videos/live", "UCabc123"), "Live streams must not enter the regular Videos scan.");
+    Check(!YouTubeFlowChannelReader.IsRegularVideosUrl("https://studio.youtube.com/channel/UCdifferent/videos/upload", "UCabc123"), "Prevent scanning another channel.");
 }
 
 void VerifyYouTubeFlowQueueFolders()

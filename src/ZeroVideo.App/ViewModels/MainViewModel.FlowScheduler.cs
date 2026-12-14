@@ -281,19 +281,37 @@ public sealed partial class MainViewModel
     {
         var items = FlowSchedulerItems.Where(i => i.CanSelect && i.IsChecked).ToArray();
         if (items.Length == 0) { FlowSchedulerStatus = "Check the videos to write SEO for."; return; }
-        var count = 0;
-        foreach (var item in items)
-        {
-            _cts.Token.ThrowIfCancellationRequested();
-            if (!force && item.HasSeo) continue;
-            FlowSchedulerStatus = "Writing Winner Mode SEO: " + item.Title;
-            await GenerateFlowSchedulerSeoAsync(item);
-            count++;
-        }
+        var count = await GenerateFlowSeoBatchAsync(items, force);
         FlowSchedulerStatus = $"SEO saved for {count} video(s). Existing SEO was {(force ? "replaced" : "preserved")}.";
     }
 
-    private async Task GenerateFlowSchedulerSeoAsync(FlowSchedulerItem item)
+    // Every invocation (Write SEO, Retry SEO or automatic missing SEO)
+    // uses one fresh conversation and the same project instance for all
+    // requests. A fresh project for each video would start separate chats.
+    private async Task<int> GenerateFlowSeoBatchAsync(IEnumerable<FlowSchedulerItem> items, bool force)
+    {
+        var pending = items.Where(item => force || !item.HasSeo).ToArray();
+        if (pending.Length == 0) return 0;
+        _cts.Token.ThrowIfCancellationRequested();
+        var batchProject = new VideoProject { Title = "YouTube Scheduler SEO batch", Topic = "YouTube SEO Winner Mode" };
+        _chat.RequestNewChat();
+        string? conversation = null;
+        for (var i = 0; i < pending.Length; i++)
+        {
+            _cts.Token.ThrowIfCancellationRequested();
+            if (i > 0 && string.IsNullOrWhiteSpace(batchProject.ChatGptConversationUrl))
+                throw new InvalidOperationException("The SEO batch conversation URL was not captured. Stopping rather than starting a second chat.");
+            FlowSchedulerStatus = $"Writing Winner Mode SEO {i + 1}/{pending.Length}: {pending[i].Title}";
+            await GenerateFlowSchedulerSeoAsync(pending[i], batchProject);
+            var current = batchProject.ChatGptConversationUrl;
+            if (i == 0) conversation = current;
+            else if (!string.Equals(conversation?.TrimEnd('/'), current?.TrimEnd('/'), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("The SEO conversation changed unexpectedly. Stopping the batch to preserve the single-chat workflow.");
+        }
+        return pending.Length;
+    }
+
+    private async Task GenerateFlowSchedulerSeoAsync(FlowSchedulerItem item, VideoProject batchProject)
     {
         var inputTitle = item.Title.Trim();
             var prompt = "YouTube SEO WINNER MODE. Create a high-CTR, accurate, copy-ready SEO pack " +
@@ -309,9 +327,10 @@ public sealed partial class MainViewModel
                 "with schema {\"response_type\":\"youtube_flow_seo_v1\",\"title\":\"...\",\"description\":\"...\"," +
                 "\"tags\":[\"...\"],\"hashtags\":[\"#...\"],\"pinned_comment\":\"...\"}. " +
                 "VIDEO TITLE: " + inputTitle;
+            // The prompt still describes only this video's title; metadata
+            // and results remain separate even though the thread is shared.
             var raw = await _chat.GenerateTextAsync(
-                new VideoProject { Title = inputTitle, Topic = inputTitle },
-                Settings, prompt, Log, _cts.Token);
+                batchProject, Settings, prompt, Log, _cts.Token);
             using var doc = JsonDocument.Parse(raw);
             var root = doc.RootElement;
             if (GetString(root, "response_type") != "youtube_flow_seo_v1")
@@ -366,14 +385,9 @@ public sealed partial class MainViewModel
             if (!File.Exists(item.ThumbnailPath) || new FileInfo(item.ThumbnailPath).Length <= 0 || item.ThumbnailPreview is null)
                 throw new InvalidOperationException("Select a valid PNG/JPG custom thumbnail for " + item.Title);
         }
-        // Generate missing metadata first, so an SEO failure cannot leave a draft.
-        foreach (var item in items)
-        {
-            _cts.Token.ThrowIfCancellationRequested();
-            if (item.HasSeo) continue;
-            FlowSchedulerStatus = "Writing SEO before scheduling: " + item.Title;
-            await GenerateFlowSchedulerSeoAsync(item);
-        }
+        // Generate missing metadata first, in a single chat for this batch,
+        // so an SEO failure cannot leave a draft.
+        await GenerateFlowSeoBatchAsync(items, false);
         var schedule = await ReadFlowChannelAsync();
         var titles = schedule.ScheduledTitles.ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (items.Any(i => titles.Contains(i.SeoTitle) || titles.Contains(i.Title)))
