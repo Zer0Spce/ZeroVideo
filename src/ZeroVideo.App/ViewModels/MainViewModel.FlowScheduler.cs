@@ -472,7 +472,7 @@ public sealed partial class MainViewModel
         if (items.Length > 12) preview += "\n... and " + (items.Length - 12) + " more";
         if (MessageBox.Show("Schedule " + items.Length + " selected videos on channel " + schedule.ChannelId +
             "?\n\n" + preview + "\n\nYou confirm the audience setting, metadata, thumbnails and rights. " +
-            "Each video will remain private until its scheduled time. The batch stops on any unverified upload." +
+            "Each video will remain private until its scheduled time. The batch continues after Studio acknowledges each Schedule action, without reopening Content." +
             (possibleDuplicates ? "\n\nSome items have previous attempts or matching titles. Continuing starts a new upload; review or delete old drafts/uploads in Studio yourself to avoid duplicates." : ""),
             "Confirm YouTube Flow scheduling", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
         { FlowSchedulerStatus = "Scheduling canceled before any upload."; return; }
@@ -498,27 +498,18 @@ public sealed partial class MainViewModel
                     result = await service.PublishFlowVideoAsync(Settings, schedule.ChannelId,
                         item.VideoPath, item.SeoTitle, item.UploadDescription, item.Tags,
                         item.ThumbnailPath, slot, Log, _cts.Token);
-                    if (!result.StartsWith("YouTube: SUBMISSION_CONFIRMED", StringComparison.Ordinal) &&
-                        !result.StartsWith("YouTube: SUBMISSION_ATTEMPTED", StringComparison.Ordinal))
+                    var receiptConfirmed = result.StartsWith("YouTube: SUBMISSION_CONFIRMED", StringComparison.Ordinal);
+                    var acknowledged = result.StartsWith("YouTube: SUBMISSION_ACKNOWLEDGED", StringComparison.Ordinal);
+                    if (!receiptConfirmed && !acknowledged)
                         throw new InvalidOperationException(result);
-                    // Verify the exact title/time from the live channel again.
-                    // A UI toast alone must never unlock a duplicate upload.
-                    var confirmed = false;
-                    for (var attempt = 0; attempt < 3; attempt++)
-                    {
-                        var verified = await ReadFlowChannelAsync();
-                        if (verified.ChannelId != schedule.ChannelId)
-                            throw new InvalidOperationException("Channel changed after submission.");
-                        if (verified.Videos.Any(x => string.Equals(x.Title, item.SeoTitle, StringComparison.Ordinal) && x.Slot == slot))
-                        { confirmed = true; break; }
-                        if (attempt < 2) await Task.Delay(3000, _cts.Token);
-                    }
-                    if (!confirmed)
-                        throw new InvalidOperationException("Schedule was clicked, but the channel listing did not confirm the exact scheduled title and time. Review Studio before retrying.");
-                    item.Status = "Scheduled";
+                    // The schedule was read once before this batch. Do not
+                    // open Content again after each successful UI handoff.
+                    // Retain the distinction between a receipt and an
+                    // acknowledgement, which is not independent verification.
+                    item.Status = receiptConfirmed ? "Scheduled" : "Schedule acknowledged";
                     item.Save();
                     completed++;
-                    Log("Flow Scheduler confirmed: " + item.SeoTitle + " — " + item.SlotDisplay);
+                    Log("Flow Scheduler accepted: " + item.SeoTitle + " — " + item.SlotDisplay + " — " + result);
                 }
                 catch
                 {
@@ -527,7 +518,7 @@ public sealed partial class MainViewModel
                     throw;
                 }
             }
-            FlowSchedulerStatus = $"Scheduling finished: {completed}/{items.Length} confirmed on YouTube.";
+            FlowSchedulerStatus = $"Scheduling finished: {completed}/{items.Length} accepted by Studio (no additional Content scans).";
         }
         finally
         {

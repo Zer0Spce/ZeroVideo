@@ -274,18 +274,20 @@ async Task VerifyFlowScheduleCustomGotItAsync()
           document.querySelector('#custom-ack').addEventListener('click',()=>{
             window.ackClicks++;
             if(window.ackClicks===1)return;
-            document.querySelector('ytcp-uploads-dialog').remove();
+            document.querySelector('#overlay').hidden=true;
           });
         </script>
         """);
     var slot = new DateTimeOffset(2026,12,15,23,0,0,TimeSpan.FromHours(8));
     var result = await YouTubeShortsPublishService.SubmitFlowScheduleAsync(page,slot,Console.WriteLine,CancellationToken.None);
-    Check(result.StartsWith("YouTube: SUBMISSION_ATTEMPTED") &&
+    Check(result.StartsWith("YouTube: SUBMISSION_ACKNOWLEDGED") &&
         await page.EvaluateAsync<int>("window.scheduleClicks")==1 &&
         await page.EvaluateAsync<int>("window.ackClicks")==2 &&
         await page.EvaluateAsync<int>("window.unrelatedClicks")==0 &&
-        await page.Locator("ytcp-uploads-dialog").IsHiddenAsync(),
-        "Click a custom Got it text inside the upload wizard, retry an ignored click, and never click Schedule twice.");
+        await page.Locator("#overlay").IsHiddenAsync() &&
+        await page.Locator("ytcp-uploads-dialog").IsVisibleAsync() &&
+        browser.Contexts.SelectMany(c=>c.Pages).Count()==1,
+        "Click Got it, retry an ignored click, accept the closed popup on the same page without waiting for the wizard or opening Content.");
     await page.CloseAsync();
 }
 
@@ -325,7 +327,7 @@ async Task VerifyFlowSchedulePendingChecksAsync()
         """);
     var slot = new DateTimeOffset(2026,12,15,23,0,0,TimeSpan.FromHours(8));
     var result = await YouTubeShortsPublishService.SubmitFlowScheduleAsync(page,slot,Console.WriteLine,CancellationToken.None);
-    Check(result.StartsWith("YouTube: SUBMISSION_ATTEMPTED") &&
+    Check(result.StartsWith("YouTube: SUBMISSION_ACKNOWLEDGED") &&
         await page.EvaluateAsync<int>("window.scheduleClicks")==1 &&
         await page.EvaluateAsync<int>("window.ackClicks")==1 &&
         await page.EvaluateAsync<int>("window.unrelatedClicks")==0 &&
@@ -385,7 +387,7 @@ async Task VerifyFlowScheduleCommitAsync()
           await page.Locator("#time-menu").IsHiddenAsync(),
           "Press Enter and close the time menu even if the desired time was already typed.");
     var result = await YouTubeShortsPublishService.SubmitFlowScheduleAsync(page,slot,Console.WriteLine,CancellationToken.None);
-    Check(result.StartsWith("YouTube: SUBMISSION_ATTEMPTED") && await page.EvaluateAsync<int>("window.scheduled")==1,
+    Check(result.StartsWith("YouTube: SUBMISSION_ACKNOWLEDGED") && await page.EvaluateAsync<int>("window.scheduled")==1,
         "Click Schedule once when the committed date and time match, even while checks are running.");
     await page.CloseAsync();
 }
