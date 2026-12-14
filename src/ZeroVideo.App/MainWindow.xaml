@@ -2462,6 +2462,89 @@
         </DockPanel>
       </TabItem>
 
+      <TabItem Header="YouTube Scheduler" Selected="OnFlowSchedulerSelected">
+        <DockPanel Margin="0,12,0,0">
+          <Border DockPanel.Dock="Top" Style="{StaticResource CardBorder}" Margin="0,0,0,10">
+            <StackPanel>
+              <TextBlock Text="YouTube Flow Scheduler" FontSize="23" FontWeight="SemiBold"/>
+              <TextBlock Text="Completed YouTube Flow exports • 7:00 AM and 11:00 PM daily (Philippine time) • starts after the latest scheduled upload on the signed-in channel."
+                         TextWrapping="Wrap" Foreground="{StaticResource Muted}" Margin="0,4,0,10"/>
+              <TextBlock Text="{Binding FlowSchedulerChannel}" TextWrapping="Wrap" Margin="0,0,0,5"/>
+              <TextBlock Text="{Binding FlowSchedulerStatus}" TextWrapping="Wrap" Foreground="{StaticResource Muted}" Margin="0,0,0,9"/>
+              <StackPanel IsEnabled="{Binding FlowSchedulerEditable}">
+                <WrapPanel Margin="0,0,0,5">
+                  <CheckBox Content="Select all ready videos" IsChecked="{Binding AllFlowSchedulerChecked, Mode=TwoWay}" VerticalAlignment="Center" Margin="0,0,15,0"/>
+                  <Button Content="Refresh videos" Style="{StaticResource SecondaryButton}" Command="{Binding RefreshFlowSchedulerCommand}"/>
+                  <Button Content="Read channel schedule" Style="{StaticResource SecondaryButton}" Command="{Binding ReadFlowChannelCommand}"/>
+                </WrapPanel>
+                <Expander Header="Optional: authenticated schedule read (only if Studio cannot read exact dates)" Margin="0,4,0,0">
+                  <StackPanel Margin="0,4,0,4">
+                    <TextBlock Text="Optional YouTube OAuth access token with youtube.readonly or broader read permission for this channel. Session-only; leave blank for the standard signed-in browser. Uploads always use Studio." TextWrapping="Wrap" Foreground="{StaticResource Muted}"/>
+                    <PasswordBox PasswordChanged="OnFlowSchedulerReadTokenChanged" Margin="0,4,0,0"/>
+                  </StackPanel>
+                </Expander>
+                <CheckBox Content="I confirm these selected videos are not made for kids and I have the rights to publish them."
+                          IsChecked="{Binding FlowSchedulerAudienceConfirmed, Mode=TwoWay}" Margin="0,8,0,0"/>
+              </StackPanel>
+            </StackPanel>
+          </Border>
+          <Border DockPanel.Dock="Bottom" Style="{StaticResource CardBorder}" Margin="0,10,0,0">
+            <StackPanel>
+              <WrapPanel IsEnabled="{Binding FlowSchedulerEditable}">
+                <Button Content="Start Scheduling" Command="{Binding StartFlowSchedulingCommand}" Style="{StaticResource PrimaryButton}"/>
+                <Button Content="Check All" Command="{Binding CheckFlowSchedulerCommand}" Style="{StaticResource SecondaryButton}"/>
+                <Button Content="Clear Checks" Command="{Binding ClearFlowSchedulerCommand}" Style="{StaticResource SecondaryButton}"/>
+                <Button Content="Write SEO" Command="{Binding WriteFlowSeoCommand}" Style="{StaticResource SecondaryButton}"/>
+                <Button Content="Retry SEO" Command="{Binding RetryFlowSeoCommand}" Style="{StaticResource SecondaryButton}"/>
+              </WrapPanel>
+              <Button Content="Stop" Style="{StaticResource SecondaryButton}" Command="{Binding StopJobCommand}" HorizontalAlignment="Left" Margin="0,5,0,0"/>
+              <TextBlock Text="Write SEO fills missing packs for checked videos; Retry SEO regenerates all checked packs. Click a thumbnail to choose a PNG or JPG (up to 2 MB). An uncertain submission stops the queue for Studio review." TextWrapping="Wrap" Foreground="{StaticResource Muted}" Margin="0,5,0,0"/>
+            </StackPanel>
+          </Border>
+          <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <ItemsControl ItemsSource="{Binding FlowSchedulerItems}" IsEnabled="{Binding FlowSchedulerEditable}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Border Style="{StaticResource CardBorder}" Margin="0,0,0,8">
+                    <Grid>
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="36"/>
+                        <ColumnDefinition Width="196"/>
+                        <ColumnDefinition Width="*"/>
+                      </Grid.ColumnDefinitions>
+                      <CheckBox Grid.Column="0" IsChecked="{Binding IsChecked, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                IsEnabled="{Binding CanSelect}" VerticalAlignment="Center"/>
+                      <StackPanel Grid.Column="1" Margin="0,0,12,0">
+                        <Button Command="{Binding DataContext.ChooseFlowThumbnailCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                CommandParameter="{Binding}" IsEnabled="{Binding CanSelect}" ToolTip="Choose a custom thumbnail"
+                                Style="{StaticResource SecondaryButton}" Padding="3">
+                          <Grid Height="100" Width="170" ClipToBounds="True">
+                            <TextBlock Text="Choose thumbnail" TextWrapping="Wrap" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            <Image Source="{Binding ThumbnailPreview}" Stretch="Uniform"/>
+                          </Grid>
+                        </Button>
+                        <TextBlock Text="Click to replace thumbnail" FontSize="11" Foreground="{StaticResource Muted}" TextWrapping="Wrap" HorizontalAlignment="Center" Margin="0,4,0,0"/>
+                      </StackPanel>
+                      <StackPanel Grid.Column="2">
+                        <TextBlock Text="{Binding Title}" TextWrapping="Wrap" FontSize="16" FontWeight="SemiBold"/>
+                        <TextBlock Text="{Binding Status}" FontWeight="SemiBold" Margin="0,4,0,0"/>
+                        <TextBlock Text="{Binding SlotDisplay}" Foreground="{StaticResource Muted}" Margin="0,2,0,5"/>
+                        <TextBlock Text="{Binding SeoSummary}" TextWrapping="Wrap"/>
+                        <Expander Header="View SEO description, tags and hashtags" Margin="0,6,0,0">
+                          <TextBox Text="{Binding SeoDetails, Mode=OneWay}" IsReadOnly="True" AcceptsReturn="True"
+                                   TextWrapping="Wrap" MaxHeight="240" VerticalScrollBarVisibility="Auto"/>
+                        </Expander>
+                        <TextBlock Text="{Binding VideoPath}" FontSize="10" Foreground="{StaticResource Muted}" TextTrimming="CharacterEllipsis" Margin="0,5,0,0"/>
+                      </StackPanel>
+                    </Grid>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+        </DockPanel>
+      </TabItem>
+
       <TabItem Header="Publishing">
         <DockPanel>
           <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="4,7,4,4">

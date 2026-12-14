@@ -72,6 +72,18 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnFlowSchedulerReadTokenChanged(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.PasswordBox box)
+            _vm.FlowSchedulerReadToken = box.Password;
+    }
+
+    private void OnFlowSchedulerSelected(object sender, RoutedEventArgs e)
+    {
+        if (ReferenceEquals(sender, e.Source) && IsLoaded)
+            _vm.RefreshFlowScheduler();
+    }
+
     private void SetupTabVisibility()
     {
         _allTabs ??= MainTabs.Items.OfType<TabItem>().ToList();

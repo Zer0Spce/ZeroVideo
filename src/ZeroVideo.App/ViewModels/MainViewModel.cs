@@ -74,6 +74,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         InitializeRealPersonIdentityCommands();
         InitializeOmniVoiceCommands();
         InitializeYouTubeFlowCommands();
+        InitializeFlowSchedulerCommands();
         InitializeGamingNewsCommands();
         InitializeMovieClipperCommands();
         InitializeNbaClipperCommands();
@@ -165,6 +166,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         TryRestoreStartupView("Long-form recovery", LoadLongFormRecovery);
         TryRestoreStartupView("OmniVoice profiles", LoadOmniVoiceProfiles);
         TryRestoreStartupView("Publishing calendar", RefreshPublishingCalendar);
+        TryRestoreStartupView("YouTube Flow Scheduler", RefreshFlowScheduler);
         TryRestoreStartupView("Video library", RefreshVideoLibrary);
         if (string.IsNullOrWhiteSpace(Project.Voice)) Project.Voice = Settings.ClipchampVoice;
         Raise(nameof(Project));

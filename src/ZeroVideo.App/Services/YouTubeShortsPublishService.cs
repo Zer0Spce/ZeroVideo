@@ -1053,4 +1053,224 @@ public sealed class YouTubeShortsPublishService(BrowserSession browser)
                     ". Check the YouTube-Shorts-Upload-Workflow-Failed-*.txt diagnostic.";
         }
     }
+
+    // The existing Shorts path above is intentionally unchanged. The Flow
+    // Scheduler is a separate long-form entry point using the same verified
+    // Studio controls, with its own thumbnail, tags and channel guard.
+    public async Task<string> PublishFlowVideoAsync(
+        ZeroVideoSettings settings, string expectedChannel, string videoPath,
+        string title, string description, string tags, string thumbnailPath,
+        DateTimeOffset slot, Action<string>? log, CancellationToken ct)
+    {
+        var metadataError = YouTubeShortsPolicy.ValidateMetadata(title, description);
+        if (metadataError is not null) return "YouTube: NOT_SUBMITTED; " + metadataError.Replace("Shorts", "video");
+        if (!File.Exists(videoPath) || new FileInfo(videoPath).Length == 0 ||
+            !videoPath.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase))
+            return "YouTube: NOT_SUBMITTED; completed MP4 required.";
+        if (!File.Exists(thumbnailPath) || new FileInfo(thumbnailPath).Length > 2 * 1024 * 1024 ||
+            new FileInfo(thumbnailPath).Length == 0 ||
+            !new[] { ".png", ".jpg", ".jpeg" }.Contains(Path.GetExtension(thumbnailPath), StringComparer.OrdinalIgnoreCase))
+            return "YouTube: NOT_SUBMITTED; custom PNG/JPG thumbnail must exist and be no larger than 2 MB.";
+        if (string.IsNullOrWhiteSpace(tags) || tags.Length > 500 || slot <= DateTimeOffset.Now.AddMinutes(20) ||
+            slot.Offset != YouTubeFlowSchedulePolicy.Offset ||
+            TimeZoneInfo.Local.GetUtcOffset(slot) != YouTubeFlowSchedulePolicy.Offset)
+            return "YouTube: NOT_SUBMITTED; invalid tags, future schedule or Windows timezone.";
+        await browser.EnsureStartedAsync(settings);
+        var page = await browser.Context.NewPageAsync();
+        var stage = "Channel";
+        try
+        {
+            await page.GotoAsync("https://studio.youtube.com/", new() { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = 90000 });
+            var actualChannel = "";
+            for (var i = 0; i < 100; i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                actualChannel = YouTubeFlowChannelReader.ChannelFromUrl(page.Url);
+                if (actualChannel.Length > 0) break;
+                await Task.Delay(250, ct);
+            }
+            if (actualChannel != expectedChannel)
+                return "YouTube: NOT_SUBMITTED; signed-in channel changed. Refresh channel schedule.";
+            stage = "Create";
+            if (!await OpenCreateMenuAsync(page, log, ct) ||
+                !await OpenUploadVideosAsync(page, log, ct) ||
+                !await WaitForUploadPickerAsync(page, log, ct))
+                return "YouTube: NOT_SUBMITTED; Studio upload picker not ready.";
+            stage = "Attach video";
+            if (!await AttachVideoAsync(page, videoPath, log, ct))
+                return "YouTube: NOT_SUBMITTED; video could not be selected.";
+            stage = "Title and description";
+            if (!await FillMetadataAsync(page, title, description, log, ct))
+                return "YouTube: NOT_SUBMITTED; metadata editors not verified.";
+            var editors = page.Locator("ytcp-uploads-dialog ytcp-social-suggestions-textbox #textbox");
+            if (await editors.CountAsync() < 2 ||
+                NormalizeFlowText(await editors.Nth(1).InnerTextAsync()) != NormalizeFlowText(description))
+                return "YouTube: NOT_SUBMITTED; description and hashtags did not read back.";
+            stage = "Custom thumbnail";
+            if (!await UploadFlowThumbnailAsync(page, thumbnailPath, log, ct))
+                return "YouTube: NOT_SUBMITTED; custom thumbnail could not be verified. Check Studio and channel verification.";
+            stage = "Audience";
+            if (!await ChooseNotMadeForKidsAsync(page, log))
+                return "YouTube: NOT_SUBMITTED; not-made-for-kids selection could not be confirmed.";
+            stage = "Tags";
+            if (!await FillFlowTagsAsync(page, tags, log, ct))
+                return "YouTube: NOT_SUBMITTED; search tags could not be read back exactly.";
+            stage = "Visibility";
+            if (!await OpenVisibilityAsync(page, log, ct) ||
+                !await ChooseScheduleAsync(page, slot, log, ct))
+                return "YouTube: NOT_SUBMITTED; scheduling controls or date/time not verified.";
+            var visibility = page.Locator("ytcp-uploads-dialog ytcp-video-visibility-select");
+            if (await visibility.CountAsync() != 1 ||
+                !YouTubeFlowSchedulePolicy.IsPhilippineTimeZone(await visibility.InnerTextAsync()))
+                return "YouTube: NOT_SUBMITTED; Studio did not display the expected UTC+08:00 timezone.";
+            if (slot <= DateTimeOffset.Now.AddMinutes(20))
+                return "YouTube: NOT_SUBMITTED; the assigned time is now too close. Review the private draft.";
+            ct.ThrowIfCancellationRequested();
+            stage = "Final submission";
+            // Reuse the exact same verified final Schedule action. There is
+            // no second Publish click, which would make a video public now.
+            var result = await SubmitOnceAsync(page, slot, log, ct);
+            return result;
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex) when (ex is PlaywrightException or InvalidOperationException or TimeoutException or IOException)
+        {
+            log?.Invoke("YouTube Flow Scheduler stopped at " + stage + ": " + ex.Message);
+            await SaveUploadStageDiagnosticAsync(page, "Flow-" + stage.Replace(' ', '-'), log);
+            await SaveEvidenceAsync(page, "Flow-" + stage.Replace(' ', '-'), log);
+            return stage == "Final submission"
+                ? "YouTube: SUBMISSION_ATTEMPTED; final outcome uncertain. Check Studio before retrying."
+                : "YouTube: NOT_SUBMITTED; failed at " + stage + ". A private draft may remain; inspect Studio before retrying.";
+        }
+    }
+
+    private static string NormalizeFlowText(string value) =>
+        value.Replace("\r\n", "\n").Replace('\r', '\n').Trim();
+
+    private static async Task<bool> UploadFlowThumbnailAsync(IPage page, string path, Action<string>? log, CancellationToken ct)
+    {
+        var dialog = page.Locator("ytcp-uploads-dialog");
+        const string snapshot = """
+            el => {
+                const roots = [...el.querySelectorAll('ytcp-thumbnail-uploader, ytcp-video-custom-thumbnail, #custom-thumbnail, #custom-thumbnail-container, [aria-label='Custom thumbnail']')];
+                const images = roots.flatMap(r => [...r.querySelectorAll('img, [style*="background-image"]')]
+                    .filter(x => x.getBoundingClientRect().width > 0 && x.getBoundingClientRect().height > 0)
+                    .map(x => x.currentSrc || x.src || x.style.backgroundImage || '')
+                    .filter(x => !!x));
+                return [...new Set(images)].sort().join('|');
+            }
+            """;
+        for (var i = 0; i < 60; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var files = dialog.Locator("input[type=file]");
+            var candidates = new List<ILocator>();
+            for (var j = 0; j < await files.CountAsync(); j++)
+            {
+                var input = files.Nth(j);
+                var accept = (await input.GetAttributeAsync("accept") ?? "").ToLowerInvariant();
+                if (accept.Contains("image") || accept.Contains(".jpg") || accept.Contains(".png") ||
+                    await input.EvaluateAsync<bool>("el => !!el.closest('ytcp-thumbnail-uploader, ytcp-video-custom-thumbnail, ytcp-video-thumbnail-editor, ytcp-thumbnail-editor')"))
+                    candidates.Add(input);
+            }
+            if (candidates.Count > 1)
+            {
+                log?.Invoke("YouTube Flow: multiple thumbnail file inputs; no file attached.");
+                return false;
+            }
+            if (candidates.Count == 1)
+            {
+                var before = await dialog.EvaluateAsync<string>(snapshot);
+                await candidates[0].SetInputFilesAsync(path, new() { Timeout = 10000 });
+                for (var poll = 0; poll < 120; poll++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var errors = dialog.GetByText(new Regex(@"(?:couldn.t upload thumbnail|thumbnail upload failed|thumbnail is too large|verify your phone number)", RegexOptions.IgnoreCase));
+                    for (var k = 0; k < await errors.CountAsync(); k++)
+                        if (await errors.Nth(k).IsVisibleAsync()) return false;
+                    var after = await dialog.EvaluateAsync<string>(snapshot);
+                    if (after.Length > 0 && after != before)
+                    {
+                        // Wait for the visible preview to settle rather than
+                        // mistaking the local temporary input state for upload.
+                        await Task.Delay(1500, ct);
+                        var settled = await dialog.EvaluateAsync<string>(snapshot);
+                        if (settled.Length > 0 && settled != before)
+                        {
+                            log?.Invoke("YouTube Flow: custom thumbnail preview updated after attaching the selected file.");
+                            return true;
+                        }
+                    }
+                    await Task.Delay(500, ct);
+                }
+                await SaveEvidenceAsync(page, "Flow-Thumbnail-Unverified", log);
+                return false;
+            }
+            await Task.Delay(500, ct);
+        }
+        await SaveEvidenceAsync(page, "Flow-Thumbnail-Input-Missing", log);
+        return false;
+    }
+
+    private static async Task<bool> FillFlowTagsAsync(IPage page, string tags, Action<string>? log, CancellationToken ct)
+    {
+        var dialog = page.Locator("ytcp-uploads-dialog");
+        var bar = dialog.Locator("ytcp-free-text-chip-bar");
+        var input = bar.Locator("#text-input");
+        if (await input.CountAsync() != 1 || !await input.IsVisibleAsync())
+        {
+            var more = dialog.GetByText("Show more", new() { Exact = true });
+            if (await more.CountAsync() != 1 || !await more.IsVisibleAsync()) return false;
+            await more.ClickAsync(new() { Timeout = 10000 });
+        }
+        for (var i = 0; i < 40; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (await input.CountAsync() == 1 && await input.IsVisibleAsync()) break;
+            if (i == 39) return false;
+            await Task.Delay(250, ct);
+        }
+        var expected = tags.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (expected.Length == 0) return false;
+        async Task<string[]> ReadChipsAsync() =>
+            await bar.Locator("ytcp-chip").EvaluateAllAsync<string[]>(
+                """
+                chips => chips.map(c => {
+                    const t = c.querySelector('#chip-text, #text, .chip-text, .chip-label');
+                    return (t?.innerText || c.getAttribute('label') || c.innerText || '').trim();
+                }).filter(Boolean)
+                """);
+        var current = await ReadChipsAsync();
+        // Do not silently leave channel default tags which differ from the
+        // requested SEO pack. Remove them only with an exact chip control.
+        if (current.Any(x => !expected.Contains(x, StringComparer.OrdinalIgnoreCase)))
+        {
+            var chips = bar.Locator("ytcp-chip");
+            for (var i = (await chips.CountAsync()) - 1; i >= 0; i--)
+            {
+                var remove = chips.Nth(i).Locator("#remove-button, [aria-label='Remove']");
+                if (await remove.CountAsync() != 1 || !await remove.IsVisibleAsync()) return false;
+                await remove.ClickAsync(new() { Timeout = 5000 });
+            }
+            current = await ReadChipsAsync();
+            if (current.Length != 0) return false;
+        }
+        foreach (var tag in expected)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (current.Contains(tag, StringComparer.OrdinalIgnoreCase)) continue;
+            await input.FillAsync(tag, new() { Timeout = 10000 });
+            await input.PressAsync("Enter", new() { Timeout = 10000 });
+            await Task.Delay(120, ct);
+            current = await ReadChipsAsync();
+            if (!current.Contains(tag, StringComparer.OrdinalIgnoreCase)) return false;
+        }
+        current = await ReadChipsAsync();
+        var verified = current.Length == expected.Length &&
+            current.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(expected);
+        if (verified) log?.Invoke("YouTube Flow: verified " + expected.Length + " search tags.");
+        else await SaveEvidenceAsync(page, "Flow-Tags-Unverified", log);
+        return verified;
+    }
 }

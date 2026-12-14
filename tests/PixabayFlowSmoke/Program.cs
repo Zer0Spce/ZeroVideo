@@ -32,6 +32,7 @@ try
     await VerifyUserSourcePriorityAndDisabledSources();
     await VerifyLocalAiSource();
     VerifyPhraseCaptionsAndStyles();
+    VerifyFlowSchedulerCadence();
     VerifyYouTubeFlowQueueFolders();
     VerifyYouTubeTopicRelevance();
     VerifyFreshIdeaHistory();
@@ -54,6 +55,25 @@ finally
     try { Directory.Delete(baseDir, true); } catch { }
 }
 
+
+void VerifyFlowSchedulerCadence()
+{
+    var offset = TimeSpan.FromHours(8);
+    var now = new DateTimeOffset(2026, 12, 14, 14, 0, 0, offset);
+    var last = new DateTimeOffset(2026, 12, 15, 7, 0, 0, offset);
+    var first = YouTubeFlowSchedulePolicy.NextSlot(now, last);
+    Check(first == new DateTimeOffset(2026, 12, 15, 23, 0, 0, offset), "Append 11 PM after 7 AM on the same day.");
+    Check(YouTubeFlowSchedulePolicy.NextSlot(now, first) == new DateTimeOffset(2026, 12, 16, 7, 0, 0, offset), "Append 7 AM the next day after 11 PM.");
+    Check(YouTubeFlowSchedulePolicy.NextSlot(now, null) == new DateTimeOffset(2026, 12, 14, 23, 0, 0, offset), "Empty channel gets the next future slot.");
+    Check(YouTubeFlowSchedulePolicy.NextSlot(now, now.AddDays(-2)) == new DateTimeOffset(2026, 12, 14, 23, 0, 0, offset), "Past scheduled dates cannot cause past uploads.");
+    Check(YouTubeFlowSchedulePolicy.NextSlot(new DateTimeOffset(2026, 12, 15, 6, 50, 0, offset), null) == new DateTimeOffset(2026, 12, 15, 23, 0, 0, offset), "Skip a slot too close to now.");
+    Check(YouTubeFlowSchedulePolicy.NextSlot(now, new DateTimeOffset(2026, 12, 31, 23, 0, 0, offset)) == new DateTimeOffset(2027, 1, 1, 7, 0, 0, offset), "Cadence crosses year boundary.");
+    Check(YouTubeFlowSchedulePolicy.TryReadStudioDateTime("Dec 15, 2026 7:00 AM", out var parsed) && parsed == last, "Read exact Studio AM time.");
+    Check(YouTubeFlowSchedulePolicy.TryReadStudioDateTime("Dec 15, 2026 11:00 PM", out parsed) && parsed == first, "Read exact Studio PM time.");
+    Check(!YouTubeFlowSchedulePolicy.TryReadStudioDateTime("Dec 15, 2026", out _), "Never guess a schedule time from the date alone.");
+    Check(YouTubeFlowSchedulePolicy.IsPhilippineTimeZone("Time zone: (GMT+08:00)") && !YouTubeFlowSchedulePolicy.IsPhilippineTimeZone("GMT-08:00"), "Require Philippine timezone.");
+    Check(YouTubeFlowChannelReader.ChannelFromUrl("https://studio.youtube.com/channel/UCabc123/videos/upload") == "UCabc123", "Channel identity is taken from Studio.");
+}
 
 void VerifyYouTubeFlowQueueFolders()
 {
