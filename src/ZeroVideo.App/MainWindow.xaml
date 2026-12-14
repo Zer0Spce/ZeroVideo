@@ -2497,9 +2497,10 @@
                 <Button Content="Delete Checked" Command="{Binding DeleteCheckedFlowSchedulerCommand}" Style="{StaticResource SecondaryButton}"/>
                 <Button Content="Write SEO" Command="{Binding WriteFlowSeoCommand}" Style="{StaticResource SecondaryButton}"/>
                 <Button Content="Retry SEO" Command="{Binding RetryFlowSeoCommand}" Style="{StaticResource SecondaryButton}"/>
+                <Button Content="Add Thumbnails" Command="{Binding AddFlowThumbnailsCommand}" Style="{StaticResource SecondaryButton}"/>
               </WrapPanel>
               <Button Content="Stop" Style="{StaticResource SecondaryButton}" Command="{Binding StopJobCommand}" HorizontalAlignment="Left" Margin="0,5,0,0"/>
-              <TextBlock Text="Write SEO fills missing packs for checked videos; Retry SEO regenerates all checked packs. Each SEO batch uses one ChatGPT conversation. Click a thumbnail to choose a PNG or JPG. No local file-size cap; YouTube may enforce its own upload limits. All items remain selectable after upload attempts. Delete Checked removes entries from this list only; original files and Studio uploads are retained." TextWrapping="Wrap" Foreground="{StaticResource Muted}" Margin="0,5,0,0"/>
+              <TextBlock Text="Write SEO fills missing packs for checked videos; Retry SEO regenerates all checked packs. Each SEO batch uses one ChatGPT conversation. Add Thumbnails generates images for all checked videos in your designated thumbnail conversation only. Click a thumbnail to choose a PNG or JPG manually. No local file-size cap; YouTube may enforce its own upload limits. All items remain selectable after upload attempts. Delete Checked removes entries from this list only; original files and Studio uploads are retained." TextWrapping="Wrap" Foreground="{StaticResource Muted}" Margin="0,5,0,0"/>
             </StackPanel>
           </Border>
           <ScrollViewer VerticalScrollBarVisibility="Auto">

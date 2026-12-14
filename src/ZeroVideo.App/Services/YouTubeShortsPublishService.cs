@@ -1116,21 +1116,17 @@ public sealed class YouTubeShortsPublishService(BrowserSession browser)
             if (!await FillFlowTagsAsync(page, tags, log, ct))
                 return "YouTube: NOT_SUBMITTED; search tags could not be read back exactly.";
             stage = "Visibility";
-            if (!await OpenVisibilityAsync(page, log, ct) ||
-                !await ChooseScheduleAsync(page, slot, log, ct))
-                return "YouTube: NOT_SUBMITTED; scheduling controls or date/time not verified.";
-            var visibility = page.Locator("ytcp-uploads-dialog ytcp-video-visibility-select");
-            if (await visibility.CountAsync() != 1 ||
-                !YouTubeFlowSchedulePolicy.IsPhilippineTimeZone(await visibility.InnerTextAsync()))
-                return "YouTube: NOT_SUBMITTED; Studio did not display the expected UTC+08:00 timezone.";
+            if (!await OpenVisibilityAsync(page, log, ct))
+                throw new InvalidOperationException("Could not reach the Visibility step.");
+            stage = "Schedule date/time";
+            await ChooseFlowScheduleAsync(page, slot, log, ct);
             if (slot <= DateTimeOffset.Now.AddMinutes(20))
                 return "YouTube: NOT_SUBMITTED; the assigned time is now too close. Review the private draft.";
             ct.ThrowIfCancellationRequested();
             stage = "Final submission";
-            // Reuse the exact same verified final Schedule action. There is
-            // no second Publish click, which would make a video public now.
-            var result = await SubmitOnceAsync(page, slot, log, ct);
-            return result;
+            // No waiting for copyright/initial checks. Click Schedule as
+            // soon as Studio enables it and the requested fields read back.
+            return await SubmitFlowScheduleAsync(page, slot, log, ct);
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex) when (ex is PlaywrightException or InvalidOperationException or TimeoutException or IOException)
@@ -1142,6 +1138,334 @@ public sealed class YouTubeShortsPublishService(BrowserSession browser)
                 ? "YouTube: SUBMISSION_ATTEMPTED; final outcome uncertain. Check Studio before retrying."
                 : "YouTube: NOT_SUBMITTED; failed at " + stage + ": " + ex.Message.Split('\n')[0] + ". A private draft may remain.";
         }
+    }
+
+    private static readonly Regex FlowClock = new(@"^\s*\d{1,2}:\d{2}\s*(?:AM|PM)?\s*$", RegexOptions.IgnoreCase);
+    private static readonly Regex FlowDate = new(@"^\s*(?:[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{4})\s*$", RegexOptions.IgnoreCase);
+
+    private static async Task<ILocator?> UniqueVisibleFlowControlAsync(ILocator root, string[] selectors)
+    {
+        foreach (var selector in selectors)
+        {
+            var controls = root.Locator(selector);
+            var visible = new List<ILocator>();
+            for (var i = 0; i < await controls.CountAsync(); i++)
+                if (await controls.Nth(i).IsVisibleAsync()) visible.Add(controls.Nth(i));
+            if (visible.Count == 1) return visible[0];
+        }
+        return null;
+    }
+
+    private static async Task<ILocator?> FlowTimeInputAsync(ILocator visibility)
+    {
+        var known = await UniqueVisibleFlowControlAsync(visibility, [
+            "input#time-of-day-trigger", "#time-of-day-trigger input",
+            "ytcp-time-of-day-picker input", "ytcp-datetime-picker input[type=time]",
+            "input[type=time]", "input[aria-label='Time' i]", "input[aria-label='Schedule time' i]",
+            "input[placeholder='Time' i]", "input[placeholder*='hh:mm' i]"
+        ]);
+        if (known is not null && await known.IsEditableAsync()) return known;
+
+        // Current Studio uses an ordinary editable textbox with a displayed
+        // time, not necessarily a dropdown or the old time-of-day trigger ID.
+        var inputs = visibility.Locator("input:visible");
+        var candidates = new List<ILocator>();
+        for (var i = 0; i < await inputs.CountAsync(); i++)
+        {
+            var input = inputs.Nth(i);
+            if (await input.IsEditableAsync() && FlowClock.IsMatch(await input.InputValueAsync()))
+                candidates.Add(input);
+        }
+        return candidates.Count == 1 ? candidates[0] : null;
+    }
+
+    private static async Task<ILocator?> FlowDateControlAsync(ILocator visibility)
+    {
+        var known = await UniqueVisibleFlowControlAsync(visibility, [
+            "input#datepicker-trigger", "#datepicker-trigger input", "#datepicker-trigger",
+            "ytcp-datetime-picker input[type=date]", "input[type=date]",
+            "input[aria-label='Date' i]", "input[aria-label='Schedule date' i]",
+            "button[aria-label*='date' i]", "[role=button][aria-label*='date' i]"
+        ]);
+        if (known is not null) return known;
+        var inputs = visibility.Locator("input:visible");
+        var candidates = new List<ILocator>();
+        for (var i = 0; i < await inputs.CountAsync(); i++)
+            if (FlowDate.IsMatch(await inputs.Nth(i).InputValueAsync())) candidates.Add(inputs.Nth(i));
+        if (candidates.Count == 1) return candidates[0];
+        var labels = visibility.GetByText(FlowDate);
+        var visible = new List<ILocator>();
+        for (var i = 0; i < await labels.CountAsync(); i++)
+            if (await labels.Nth(i).IsVisibleAsync()) visible.Add(labels.Nth(i));
+        return visible.Count == 1 ? visible[0] : null;
+    }
+
+    private static async Task<string> ReadFlowFieldAsync(ILocator field)
+    {
+        // Actual live input value takes precedence over wrapper text, which
+        // can contain an obsolete default value or a hidden placeholder.
+        return (await field.EvaluateAsync<string>(
+            """
+            el => {
+              const nodes=[el];
+              for(let i=0;i<nodes.length;i++){
+                const n=nodes[i];
+                for(const c of n.children||[])nodes.push(c);
+                if(n.shadowRoot)for(const c of n.shadowRoot.children)nodes.push(c);
+              }
+              const live=nodes.find(n=>n.tagName==='INPUT'&&n.getBoundingClientRect().width>0&&n.getBoundingClientRect().height>0&&typeof n.value==='string'&&n.value.trim());
+              return (live?.value || (typeof el.value==='string'?el.value:'') || el.innerText || el.getAttribute('aria-label') || el.getAttribute('title') || '').trim();
+            }
+            """)).Replace('\u202f',' ').Replace('\u00a0',' ').Trim();
+    }
+
+    private static async Task<(ILocator? Date, ILocator? Time)> FlowScheduleFieldsAsync(ILocator visibility)
+    {
+        var date = await FlowDateControlAsync(visibility);
+        var time = await FlowTimeInputAsync(visibility) ??
+            await UniqueVisibleFlowControlAsync(visibility, [
+                "#time-of-day-trigger", "ytcp-time-of-day-picker #trigger",
+                "ytcp-datetime-picker [aria-label='Time' i]"
+            ]);
+        if (time is null)
+        {
+            var labels = visibility.GetByText(FlowClock);
+            var visible = new List<ILocator>();
+            for (var i = 0; i < await labels.CountAsync(); i++)
+                if (await labels.Nth(i).IsVisibleAsync()) visible.Add(labels.Nth(i));
+            if (visible.Count == 1) time = visible[0];
+        }
+        return (date, time);
+    }
+
+    private static async Task<bool> FlowScheduleReadbackAsync(ILocator visibility, DateTime target, Action<string>? log, bool report = false)
+    {
+        var (date, time) = await FlowScheduleFieldsAsync(visibility);
+        if (date is null || time is null) return false;
+        var actualDate = await ReadFlowFieldAsync(date);
+        var actualTime = await ReadFlowFieldAsync(time);
+        var ok = YouTubeStudioControlPolicy.MatchesScheduleDate(actualDate, target) &&
+            YouTubeStudioControlPolicy.MatchesScheduleTime(actualTime, target);
+        if (report) log?.Invoke($"YouTube Flow schedule readback: date='{actualDate}', time='{actualTime}', expected={target:yyyy-MM-dd HH:mm}, verified={ok}.");
+        return ok;
+    }
+
+    private static async Task CommitFlowInputAsync(ILocator input, string value, bool typeKeys)
+    {
+        await input.ClickAsync(new() { Timeout = 8000 });
+        if (typeKeys)
+        {
+            await input.PressAsync("Control+a", new() { Timeout = 8000 });
+            await input.PressSequentiallyAsync(value, new() { Delay = 35, Timeout = 8000 });
+        }
+        else await input.FillAsync(value, new() { Timeout = 8000 });
+        // Studio's Polymer inputs commit on change/blur. Enter alone can
+        // leave its internal time at midnight or open an unrelated picker.
+        await input.PressAsync("Tab", new() { Timeout = 8000 });
+    }
+
+    private static async Task SetFlowDateAsync(IPage page, ILocator visibility, DateTime target, Action<string>? log, CancellationToken ct)
+    {
+        var field = await FlowDateControlAsync(visibility) ??
+            throw new InvalidOperationException("The expanded Schedule card has no identifiable date field.");
+        if (YouTubeStudioControlPolicy.MatchesScheduleDate(await ReadFlowFieldAsync(field), target)) return;
+        var desired = target.ToString("MMM d, yyyy", System.Globalization.CultureInfo.GetCultureInfo("en-US"));
+        if (await field.EvaluateAsync<bool>("el => el.tagName==='INPUT' && !el.readOnly && !el.disabled"))
+        {
+            var type = await field.GetAttributeAsync("type");
+            await CommitFlowInputAsync(field, type == "date" ? target.ToString("yyyy-MM-dd") : desired, false);
+        }
+        else
+        {
+            await field.ClickAsync(new() { Timeout = 8000 });
+            ILocator? input = null;
+            for (var poll = 0; poll < 32; poll++)
+            {
+                ct.ThrowIfCancellationRequested();
+                foreach (var css in new[] { "ytcp-date-picker input:visible", "ytcp-datepicker input:visible",
+                    "tp-yt-paper-dialog:visible input[aria-label*='Date' i]",
+                    "ytcp-uploads-dialog input[type=date]:visible" })
+                {
+                    var match = page.Locator(css);
+                    if (await match.CountAsync() == 1 && await match.IsEditableAsync()) { input = match; break; }
+                }
+                if (input is not null) break;
+                await Task.Delay(250, ct);
+            }
+            if (input is null)
+                throw new InvalidOperationException("Studio's date popup did not expose an editable date field.");
+            var type = await input.GetAttributeAsync("type");
+            await input.FillAsync(type == "date" ? target.ToString("yyyy-MM-dd") : desired, new() { Timeout = 8000 });
+            await input.PressAsync("Enter", new() { Timeout = 8000 });
+        }
+        for (var poll = 0; poll < 24; poll++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var readback = await FlowDateControlAsync(visibility);
+            if (readback is not null && YouTubeStudioControlPolicy.MatchesScheduleDate(await ReadFlowFieldAsync(readback), target))
+            {
+                log?.Invoke("YouTube Flow: date committed: " + desired);
+                return;
+            }
+            await Task.Delay(250, ct);
+        }
+        throw new InvalidOperationException("Studio did not commit date " + desired + ".");
+    }
+
+    private static async Task SetFlowTimeAsync(IPage page, ILocator visibility, DateTime target, Action<string>? log, CancellationToken ct)
+    {
+        var desired = target.ToString("h:mm tt", System.Globalization.CultureInfo.GetCultureInfo("en-US"));
+        var (_, initial) = await FlowScheduleFieldsAsync(visibility);
+        if (initial is not null && YouTubeStudioControlPolicy.MatchesScheduleTime(await ReadFlowFieldAsync(initial), target)) return;
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var input = await FlowTimeInputAsync(visibility);
+            if (input is not null)
+            {
+                var type = await input.GetAttributeAsync("type");
+                var value = type == "time" ? target.ToString("HH:mm") : desired;
+                log?.Invoke("YouTube Flow: setting editable time field to " + value + " (attempt " + (attempt + 1) + ").");
+                try { await CommitFlowInputAsync(input, value, attempt > 0 && type != "time"); }
+                catch (PlaywrightException ex) { log?.Invoke("Time field rerendered: " + ex.Message.Split('\n')[0]); }
+            }
+            else
+            {
+                var (_, trigger) = await FlowScheduleFieldsAsync(visibility);
+                if (trigger is null) throw new InvalidOperationException("The Schedule card has no identifiable time control.");
+                await trigger.ClickAsync(new() { Timeout = 8000 });
+                // Some Studio versions still use a floating time picker.
+                var popupInput = page.Locator("ytcp-time-of-day-picker input:visible, tp-yt-paper-dialog:visible input[aria-label*='Time' i]");
+                if (await popupInput.CountAsync() == 1 && await popupInput.IsEditableAsync())
+                    await CommitFlowInputAsync(popupInput, desired, attempt > 0);
+                else
+                {
+                    var options = page.Locator("ytcp-time-of-day-picker tp-yt-paper-item:visible, tp-yt-paper-dialog:visible [role=option], tp-yt-paper-dialog:visible tp-yt-paper-item:visible");
+                    var matches = new List<ILocator>();
+                    for (var i = 0; i < await options.CountAsync(); i++)
+                    {
+                        var option = options.Nth(i);
+                        var label = (await option.InnerTextAsync()).Trim();
+                        if (FlowClock.IsMatch(label) && YouTubeStudioControlPolicy.MatchesScheduleTime(label, target)) matches.Add(option);
+                    }
+                    if (matches.Count != 1)
+                        throw new InvalidOperationException("No unique " + desired + " time option appeared in Studio.");
+                    await matches[0].ClickAsync(new() { Timeout = 8000 });
+                }
+            }
+            for (var poll = 0; poll < 12; poll++)
+            {
+                ct.ThrowIfCancellationRequested();
+                var (_, time) = await FlowScheduleFieldsAsync(visibility);
+                if (time is not null && YouTubeStudioControlPolicy.MatchesScheduleTime(await ReadFlowFieldAsync(time), target))
+                {
+                    log?.Invoke("YouTube Flow: time committed and verified: " + desired);
+                    return;
+                }
+                await Task.Delay(250, ct);
+            }
+        }
+        throw new InvalidOperationException("Studio did not commit the requested time " + desired + ".");
+    }
+
+    private static async Task VerifyFlowTimezoneAsync(IPage page, ILocator visibility, Action<string>? log, CancellationToken ct)
+    {
+        var offset = await page.EvaluateAsync<int>("() => new Date().getTimezoneOffset()");
+        if (offset != -480) throw new InvalidOperationException("Browser timezone is not Philippine time (UTC+08:00).");
+        var button = await UniqueVisibleFlowControlAsync(visibility, [
+            "#timezone-trigger", "#time-zone-trigger", "button[aria-label='Time zone' i]",
+            "[role=button][aria-label='Time zone' i]"
+        ]);
+        if (button is null)
+        {
+            var text = visibility.GetByText("Time zone", new() { Exact = true });
+            if (await text.CountAsync() == 1 && await text.IsVisibleAsync()) button = text;
+        }
+        var details = button is null ? "" : await button.EvaluateAsync<string>(
+            "el => [el.innerText,el.getAttribute('title'),el.getAttribute('aria-label'),el.getAttribute('data-tooltip')].filter(Boolean).join(' ')");
+        if (YouTubeFlowSchedulePolicy.IsPhilippineTimeZone(details)) return;
+        if (Regex.IsMatch(details, @"(?:GMT|UTC)\s*[+-]\s*\d", RegexOptions.IgnoreCase))
+            throw new InvalidOperationException("Studio time zone does not match Philippine time: " + details);
+        // In the current Studio UI, the button says only 'Time zone' when
+        // using the browser's local timezone. Check hover information as
+        // well; do not confuse the absence of printed GMT with a failure.
+        if (button is not null)
+        {
+            await button.HoverAsync(new() { Timeout = 5000 });
+            await Task.Delay(650, ct);
+            var tips = page.Locator("tp-yt-paper-tooltip:visible, [role=tooltip]:visible, ytcp-tooltip:visible");
+            for (var i = 0; i < await tips.CountAsync(); i++)
+            {
+                var hint = (await tips.Nth(i).InnerTextAsync()).Trim();
+                if (YouTubeFlowSchedulePolicy.IsPhilippineTimeZone(hint)) return;
+                if (Regex.IsMatch(hint, @"(?:GMT|UTC)\s*[+-]\s*\d", RegexOptions.IgnoreCase))
+                    throw new InvalidOperationException("Studio time zone does not match Philippine time: " + hint);
+            }
+            await page.Mouse.MoveAsync(1, 1);
+        }
+        log?.Invoke("YouTube Flow: Studio shows the local Time zone control; browser/Windows are UTC+08:00. Exact scheduled time will also be verified in Content after submission.");
+    }
+
+    private static async Task ChooseFlowScheduleAsync(IPage page, DateTimeOffset slot, Action<string>? log, CancellationToken ct)
+    {
+        var visibility = page.Locator("ytcp-uploads-dialog ytcp-video-visibility-select:visible");
+        if (await visibility.CountAsync() != 1)
+            throw new InvalidOperationException("Studio Visibility widget was not found.");
+        var (date, time) = await FlowScheduleFieldsAsync(visibility);
+        if (date is null || time is null)
+        {
+            var heading = visibility.GetByText("Schedule", new() { Exact = true });
+            if (await heading.CountAsync() != 1 || !await heading.IsVisibleAsync())
+                throw new InvalidOperationException("Could not locate the Schedule card.");
+            await heading.ClickAsync(new() { Timeout = 8000 });
+            for (var poll = 0; poll < 40; poll++)
+            {
+                ct.ThrowIfCancellationRequested();
+                (date, time) = await FlowScheduleFieldsAsync(visibility);
+                if (date is not null && time is not null) break;
+                await Task.Delay(250, ct);
+            }
+        }
+        if (date is null || time is null)
+            throw new InvalidOperationException("Schedule card is open but date/time fields could not be identified.");
+        var requested = slot.ToOffset(YouTubeFlowSchedulePolicy.Offset).DateTime;
+        await VerifyFlowTimezoneAsync(page, visibility, log, ct);
+        await SetFlowDateAsync(page, visibility, requested, log, ct);
+        await SetFlowTimeAsync(page, visibility, requested, log, ct);
+        if (!await FlowScheduleReadbackAsync(visibility, requested, log, true))
+        {
+            await SaveScheduleStageDiagnosticAsync(page, "Flow-Final-Readback-Mismatch", log);
+            throw new InvalidOperationException("Studio's committed date/time does not match " + requested.ToString("yyyy-MM-dd HH:mm") + ".");
+        }
+    }
+
+    private static async Task<string> SubmitFlowScheduleAsync(IPage page, DateTimeOffset slot, Action<string>? log, CancellationToken ct)
+    {
+        var dialog = page.Locator("ytcp-uploads-dialog").Last;
+        var visibility = dialog.Locator("ytcp-video-visibility-select:visible");
+        var target = slot.ToOffset(YouTubeFlowSchedulePolicy.Offset).DateTime;
+        var final = await UniqueVisibleFlowControlAsync(dialog, ["#done-button", "button[aria-label='Schedule' i]"]);
+        if (final is null)
+        {
+            var role = dialog.GetByRole(AriaRole.Button, new() { Name = "Schedule", Exact = true });
+            if (await role.CountAsync() == 1 && await role.IsVisibleAsync()) final = role;
+        }
+        if (final is null || !await final.IsEnabledAsync() ||
+            !YouTubeStudioControlPolicy.IsExpectedFinalAction(true, await final.InnerTextAsync()))
+            return "YouTube: NOT_SUBMITTED; Schedule button is not enabled. Studio may require a check or another action.";
+        if (!await FlowScheduleReadbackAsync(visibility, target, log, true))
+            return "YouTube: NOT_SUBMITTED; date/time changed before scheduling.";
+        ct.ThrowIfCancellationRequested();
+        log?.Invoke("YouTube Flow: clicking Schedule now; initial/copyright checks need not finish while Studio enables the action.");
+        try { await final.ClickAsync(new() { Timeout = 10000, NoWaitAfter = true }); }
+        catch (PlaywrightException ex)
+        {
+            log?.Invoke("Schedule click outcome uncertain: " + ex.Message.Split('\n')[0]);
+            return "YouTube: SUBMISSION_ATTEMPTED; checking the live Content list for the exact assigned slot.";
+        }
+        // The channel listing is the definitive receipt. Do not wait for
+        // processing, HD conversion or checks, and never click twice.
+        return "YouTube: SUBMISSION_ATTEMPTED; Schedule clicked. Verifying the exact assigned slot in Content.";
     }
 
     private static string NormalizeFlowText(string value) =>

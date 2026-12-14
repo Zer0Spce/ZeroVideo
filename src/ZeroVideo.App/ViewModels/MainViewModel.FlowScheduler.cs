@@ -131,6 +131,7 @@ public sealed partial class MainViewModel
     public ICommand WriteFlowSeoCommand { get; private set; } = null!;
     public ICommand RetryFlowSeoCommand { get; private set; } = null!;
     public ICommand ChooseFlowThumbnailCommand { get; private set; } = null!;
+    public ICommand AddFlowThumbnailsCommand { get; private set; } = null!;
     public ICommand StartFlowSchedulingCommand { get; private set; } = null!;
 
     private void InitializeFlowSchedulerCommands()
@@ -174,6 +175,7 @@ public sealed partial class MainViewModel
             catch (Exception ex) { FlowSchedulerStatus = "Thumbnail not saved: " + ex.Message; Log(FlowSchedulerStatus); }
             return Task.CompletedTask;
         });
+        AddFlowThumbnailsCommand = new AsyncCommand(() => RunFlowSchedulerJobAsync("Generate checked thumbnails", AddFlowThumbnailsAsync));
         StartFlowSchedulingCommand = new AsyncCommand(() => RunFlowSchedulerJobAsync("YouTube Flow scheduling", StartFlowSchedulingAsync));
     }
 
@@ -401,6 +403,34 @@ public sealed partial class MainViewModel
         item.Save();
     }
 
+    private async Task AddFlowThumbnailsAsync()
+    {
+        var items = FlowSchedulerItems.Where(i => i.IsChecked).ToArray();
+        if (items.Length == 0) { FlowSchedulerStatus = "Check the videos that need thumbnails."; return; }
+        var completed = 0;
+        foreach (var item in items)
+        {
+            _cts.Token.ThrowIfCancellationRequested();
+            if (!File.Exists(item.VideoPath))
+                throw new FileNotFoundException("Completed video missing: " + item.Title);
+            FlowSchedulerStatus = $"Generating thumbnail {completed + 1}/{items.Length} in the designated ChatGPT thread: {item.Title}";
+            var destination = item.VideoPath + ".scheduler-thumbnail-" + Guid.NewGuid().ToString("N")[..8] + ".png";
+            // Generate from the original YouTube Flow video title, not the
+            // rewritten SEO title. Do not modify the user's previous image
+            // until a new full-resolution thumbnail has been saved.
+            await _chat.GenerateSchedulerThumbnailAsync(item.Title, Settings, destination, Log, _cts.Token);
+            var test = new FlowSchedulerItem();
+            test.SetThumbnail(destination);
+            if (test.ThumbnailPreview is null)
+                throw new InvalidDataException("ChatGPT thumbnail could not be decoded for " + item.Title);
+            item.SetThumbnail(destination);
+            item.Save();
+            completed++;
+            Log("Scheduler thumbnail saved for " + item.Title + ": " + destination);
+        }
+        FlowSchedulerStatus = $"Thumbnails saved for {completed}/{items.Length} checked videos using the designated conversation only.";
+    }
+
     private async Task StartFlowSchedulingAsync()
     {
         var items = FlowSchedulerItems.Where(i => i.IsChecked && i.CanSelect).ToArray();
@@ -462,7 +492,8 @@ public sealed partial class MainViewModel
                     result = await service.PublishFlowVideoAsync(Settings, schedule.ChannelId,
                         item.VideoPath, item.SeoTitle, item.UploadDescription, item.Tags,
                         item.ThumbnailPath, slot, Log, _cts.Token);
-                    if (!result.StartsWith("YouTube: SUBMISSION_CONFIRMED", StringComparison.Ordinal))
+                    if (!result.StartsWith("YouTube: SUBMISSION_CONFIRMED", StringComparison.Ordinal) &&
+                        !result.StartsWith("YouTube: SUBMISSION_ATTEMPTED", StringComparison.Ordinal))
                         throw new InvalidOperationException(result);
                     // Verify the exact title/time from the live channel again.
                     // A UI toast alone must never unlock a duplicate upload.
@@ -477,7 +508,7 @@ public sealed partial class MainViewModel
                         if (attempt < 2) await Task.Delay(3000, _cts.Token);
                     }
                     if (!confirmed)
-                        throw new InvalidOperationException("Studio receipt was displayed, but the channel listing did not confirm the exact scheduled title and time.");
+                        throw new InvalidOperationException("Schedule was clicked, but the channel listing did not confirm the exact scheduled title and time. Review Studio before retrying.");
                     item.Status = "Scheduled";
                     item.Save();
                     completed++;

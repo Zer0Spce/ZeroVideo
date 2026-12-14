@@ -85,6 +85,15 @@ void VerifyFlowSchedulerCadence()
     Check(!YouTubeFlowChannelReader.IsRegularVideosUrl("https://studio.youtube.com/channel/UCabc123/videos/short", "UCabc123"), "Shorts must never enter the long-form schedule scan.");
     Check(!YouTubeFlowChannelReader.IsRegularVideosUrl("https://studio.youtube.com/channel/UCabc123/videos/live", "UCabc123"), "Live streams must not enter the regular Videos scan.");
     Check(!YouTubeFlowChannelReader.IsRegularVideosUrl("https://studio.youtube.com/channel/UCdifferent/videos/upload", "UCabc123"), "Prevent scanning another channel.");
+    Check(ChatGptBrowserService.BuildSchedulerThumbnailPrompt("The Underground Palace in Poland Carved Entirely From Salt") ==
+        "make me a thumbnail for \"The Underground Palace in Poland Carved Entirely From Salt\"", "Scheduler thumbnail prompt must be exact.");
+    Check(ChatGptBrowserService.IsSchedulerThumbnailThread("https://chatgpt.com/c/6b1f990d-7e78-83ec-a27e-c2f2d89f9e6e"), "Only the designated thumbnail conversation is permitted.");
+    Check(!ChatGptBrowserService.IsSchedulerThumbnailThread("https://chatgpt.com/"), "Never use a new ChatGPT conversation for scheduler thumbnails.");
+    Check(!ChatGptBrowserService.IsSchedulerThumbnailThread("https://chatgpt.com/c/another-chat"), "Do not use a different ChatGPT conversation for thumbnails.");
+    Check(!ChatGptBrowserService.IsSchedulerThumbnailThread("https://chatgpt.com.example.com/c/6b1f990d-7e78-83ec-a27e-c2f2d89f9e6e"), "Require the actual ChatGPT origin.");
+    var evening = new DateTime(2026, 12, 15, 23, 0, 0);
+    Check(YouTubeStudioControlPolicy.MatchesScheduleTime("11:00 PM", evening), "Verify correct 11 PM schedule.");
+    Check(!YouTubeStudioControlPolicy.MatchesScheduleTime("12:00 AM", evening), "Never submit the default midnight instead of 11 PM.");
 }
 
 void VerifyYouTubeFlowQueueFolders()

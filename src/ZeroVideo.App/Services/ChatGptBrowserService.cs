@@ -14,6 +14,151 @@ public sealed class ChatGptBrowserService(BrowserSession browser, AutomationProf
     /// </summary>
     public void RequestNewChat() => _newChatRequested = true;
 
+    public const string SchedulerThumbnailThread = "https://chatgpt.com/c/6b1f990d-7e78-83ec-a27e-c2f2d89f9e6e";
+
+    public static bool IsSchedulerThumbnailThread(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
+        uri.Scheme == Uri.UriSchemeHttps &&
+        string.Equals(uri.Host, "chatgpt.com", StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(uri.AbsolutePath.TrimEnd('/'), "/c/6b1f990d-7e78-83ec-a27e-c2f2d89f9e6e", StringComparison.Ordinal);
+
+    public static string BuildSchedulerThumbnailPrompt(string title)
+    {
+        if (string.IsNullOrWhiteSpace(title)) throw new ArgumentException("Video title is missing.");
+        return "make me a thumbnail for \"" + title.Trim() + "\"";
+    }
+
+    private static void RequireSchedulerThumbnailThread(IPage page)
+    {
+        if (page.IsClosed || !IsSchedulerThumbnailThread(page.Url))
+            throw new InvalidOperationException("The designated thumbnail conversation is unavailable or changed. No other chat will be used. Sign in and open the exact supplied conversation.");
+    }
+
+    // This path never calls GetProjectPageAsync, RequestNewChat, or the
+    // generic image prompt routing helpers. Every selected video uses the
+    // same user-provided thread, with the literal requested prompt only.
+    public async Task<string> GenerateSchedulerThumbnailAsync(
+        string title, ZeroVideoSettings settings, string destination, Action<string>? log, CancellationToken ct)
+    {
+        var prompt = BuildSchedulerThumbnailPrompt(title);
+        await browser.EnsureStartedAsync(settings);
+        var page = browser.Context.Pages.FirstOrDefault(p => !p.IsClosed && IsSchedulerThumbnailThread(p.Url));
+        if (page is null)
+        {
+            page = await browser.Context.NewPageAsync();
+            await page.GotoAsync(SchedulerThumbnailThread, new() { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = 120000 });
+        }
+        RequireSchedulerThumbnailThread(page);
+        await page.BringToFrontAsync();
+        var profile = await profiles.LoadAsync(settings.AutomationProfilePath);
+        await ChatGptComposer.WaitForTextIdleAsync(page, profile.ChatGpt.PromptInputs, profile.ChatGpt.StopButtons, log, ct);
+        RequireSchedulerThumbnailThread(page);
+
+        var users = page.Locator("[data-message-author-role='user']");
+        var baselineCount = await users.CountAsync();
+        var baselineIds = await users.EvaluateAllAsync<string[]>(
+            "els => els.map(e=>e.getAttribute('data-message-id')||e.closest('[data-message-id]')?.getAttribute('data-message-id')||'').filter(Boolean)");
+        var oldIds = baselineIds.ToHashSet(StringComparer.Ordinal);
+
+        // Enter the user's exact prompt without extra text, request IDs,
+        // routing canvas, attachments, or automatic new-chat behavior.
+        ILocator? editor = null;
+        foreach (var css in new[] { "#prompt-textarea", "textarea[data-testid='prompt-textarea']" }
+            .Concat(profile.ChatGpt.PromptInputs).Distinct())
+        {
+            var matches = page.Locator(css);
+            for (var i = 0; i < await matches.CountAsync(); i++)
+            {
+                var candidate = matches.Nth(i);
+                if (await candidate.IsVisibleAsync() && await candidate.IsEditableAsync()) { editor = candidate; break; }
+            }
+            if (editor is not null) break;
+        }
+        if (editor is null) throw new InvalidOperationException("The designated conversation's prompt box was not found.");
+        RequireSchedulerThumbnailThread(page);
+        var existing = await editor.EvaluateAsync<string>("el => typeof el.value==='string'?el.value:(el.innerText||el.textContent||'')");
+        if (!string.IsNullOrWhiteSpace(existing) && existing.Trim() != prompt)
+            throw new InvalidOperationException("The designated thumbnail conversation contains an unsent draft. Clear it before running Add Thumbnails.");
+        await editor.FillAsync(prompt, new() { Timeout = 15000 });
+        var actual = await editor.EvaluateAsync<string>("el => typeof el.value==='string'?el.value:(el.innerText||el.textContent||'')");
+        if (!string.Equals(actual.Trim(), prompt, StringComparison.Ordinal))
+            throw new InvalidOperationException("ChatGPT did not retain the exact thumbnail prompt.");
+        RequireSchedulerThumbnailThread(page);
+        ILocator? send = null;
+        for (var poll = 0; poll < 60; poll++)
+        {
+            ct.ThrowIfCancellationRequested();
+            RequireSchedulerThumbnailThread(page);
+            foreach (var css in new[] { "button[data-testid='send-button']", "button[aria-label='Send prompt' i]", "button[aria-label='Send message' i]" })
+            {
+                var matches = page.Locator(css);
+                if (await matches.CountAsync() == 1 && await matches.IsVisibleAsync() && await matches.IsEnabledAsync())
+                { send = matches; break; }
+            }
+            if (send is not null) break;
+            await Task.Delay(250, ct);
+        }
+        if (send is null) throw new InvalidOperationException("Send was not enabled in the designated thumbnail conversation.");
+        RequireSchedulerThumbnailThread(page);
+        log?.Invoke("Scheduler thumbnail: sending exact prompt in the fixed conversation: " + prompt);
+        await send.ClickAsync(new() { Timeout = 10000 });
+        // Never resend automatically. Associate the image with this newly
+        // submitted user turn, even if an identical title appears earlier.
+        var turns = page.Locator("[data-message-author-role='user'], [data-message-author-role='assistant']");
+        var deadline = DateTime.UtcNow.AddMinutes(10);
+        string? lastSource = null;
+        var stable = 0;
+        while (DateTime.UtcNow < deadline)
+        {
+            ct.ThrowIfCancellationRequested();
+            RequireSchedulerThumbnailThread(page);
+            var currentUsers = await users.CountAsync();
+            var count = await turns.CountAsync();
+            var newUser = -1;
+            var seenUsers = 0;
+            for (var i = 0; i < count; i++)
+            {
+                var turn = turns.Nth(i);
+                if (await turn.GetAttributeAsync("data-message-author-role") != "user") continue;
+                seenUsers++;
+                var id = await turn.EvaluateAsync<string>("e=>e.getAttribute('data-message-id')||e.closest('[data-message-id]')?.getAttribute('data-message-id')||''");
+                var isNew = id.Length > 0 && !oldIds.Contains(id) || currentUsers > baselineCount && seenUsers > baselineCount;
+                if (isNew && string.Equals((await turn.InnerTextAsync()).Trim(), prompt, StringComparison.Ordinal))
+                    newUser = i;
+            }
+            if (newUser >= 0)
+            {
+                for (var i = newUser + 1; i < count; i++)
+                {
+                    var response = turns.Nth(i);
+                    if (await response.GetAttributeAsync("data-message-author-role") == "user") break;
+                    if (ChatGptImageResponseGuard.IsRefusal(await response.InnerTextAsync()))
+                        throw new ChatGptImageRefusedException("The designated thumbnail conversation declined this image.");
+                    if (await AnyVisibleAsync(page, profile.ChatGpt.StopButtons)) continue;
+                    var images = response.Locator("img");
+                    for (var j = 0; j < await images.CountAsync(); j++)
+                    {
+                        var image = images.Nth(j);
+                        var source = await image.EvaluateAsync<string>(
+                            "el=>el.complete&&el.naturalWidth*el.naturalHeight>=700000&&Math.max(el.naturalWidth,el.naturalHeight)>=1000?(el.currentSrc||el.src||''):''");
+                        if (string.IsNullOrWhiteSpace(source)) continue;
+                        stable = string.Equals(source, lastSource, StringComparison.Ordinal) ? stable + 1 : 1;
+                        lastSource = source;
+                        if (stable < 2) continue;
+                        RequireSchedulerThumbnailThread(page);
+                        if (await ChatGptImageAssetSaver.TrySaveFullResolutionPngAsync(image, destination, "Scheduler thumbnail", log))
+                        {
+                            RequireSchedulerThumbnailThread(page);
+                            return destination;
+                        }
+                    }
+                }
+            }
+            await Task.Delay(1250, ct);
+        }
+        throw new TimeoutException("The exact thumbnail prompt did not return a downloadable new full-resolution image in the designated conversation. No other conversation was used.");
+    }
+
     public async Task<VideoProject> GenerateOutlineAsync(VideoProject seed, ZeroVideoSettings settings, string prompt, Action<string>? log = null, CancellationToken ct = default)
     {
         for (var attempt = 1; attempt <= 2; attempt++)
