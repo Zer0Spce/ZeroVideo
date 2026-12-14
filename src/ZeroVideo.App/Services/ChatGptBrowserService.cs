@@ -61,6 +61,8 @@ public sealed class ChatGptBrowserService(BrowserSession browser, AutomationProf
             "els => els.map(e=>e.getAttribute('data-message-id')||e.closest('[data-message-id]')?.getAttribute('data-message-id')||'').filter(Boolean)");
         var oldIds = baselineIds.ToHashSet(StringComparer.Ordinal);
         var assistantBaseline = await ChatGptImageResponseGuard.AssistantTurnCountAsync(page);
+        var oldImageSources = (await page.Locator("img").EvaluateAllAsync<string[]>(
+            "els => [...new Set(els.flatMap(e=>[e.currentSrc,e.src]).filter(Boolean))]")).ToHashSet(StringComparer.Ordinal);
 
         // If a previous run generated the exact latest requested thumbnail
         // but failed to save it, recover it instead of paying for a new image.
@@ -88,7 +90,7 @@ public sealed class ChatGptBrowserService(BrowserSession browser, AutomationProf
             RequireSchedulerThumbnailThread(page);
             try
             {
-                var candidate = await FindSchedulerThumbnailCandidateAsync(page, prompt, baselineCount, oldIds, recovering);
+                var candidate = await FindSchedulerThumbnailCandidateAsync(page, prompt, baselineCount, oldIds, recovering, oldImageSources);
                 if (candidate is not null)
                 {
                     var source = await candidate.EvaluateAsync<string>("el => el.currentSrc || el.src || ''");
@@ -110,7 +112,7 @@ public sealed class ChatGptBrowserService(BrowserSession browser, AutomationProf
                             RequireSchedulerThumbnailThread(page);
                             log?.Invoke("Scheduler thumbnail: downloading the generated image (attempt " + (++saveAttempts) + ").");
                             if (await ChatGptImageAssetSaver.TrySaveSchedulerThumbnailAsync(
-                                page, candidate, destination, log, ct, allowScreenshot: saveAttempts >= 3,
+                                page, candidate, destination, log, ct, allowScreenshot: saveAttempts >= 2,
                                 requireThread: () => RequireSchedulerThumbnailThread(page)))
                             {
                                 RequireSchedulerThumbnailThread(page);
@@ -151,25 +153,42 @@ public sealed class ChatGptBrowserService(BrowserSession browser, AutomationProf
     // image to the latest exact user prompt using DOM order and turn
     // boundaries, then choose the largest loaded image in that reply.
     internal static async Task<ILocator?> FindSchedulerThumbnailCandidateAsync(IPage page, string prompt,
-        int baselineCount, HashSet<string> oldIds, bool allowLatestExisting = false)
+        int baselineCount, HashSet<string> oldIds, bool allowLatestExisting = false, HashSet<string>? oldImageSources = null)
     {
-        var images = page.Locator("main img, article[data-testid*='conversation-turn'] img, [data-message-author-role='assistant'] img");
+        // Include generated-image portals outside main/article as well.
+        var images = page.Locator("img");
         var index = await images.EvaluateAllAsync<int>(
             """
             (images, args) => {
-                const norm=s=>(s||'').replace(/\s+/g,' ').trim();
-                // Match the same primary user markers used for the send
-                // baseline; alternate markers are only a compatibility fallback.
+                const norm=s=>(s||'').replace(/[\u200b\u200e\u200f]/g,'').replace(/[“”]/g,'"').replace(/\s+/g,' ').trim();
+                const matches=e=>[e.innerText,e.textContent].some(t=>norm(t)===norm(args.prompt));
+                const visible=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>0&&r.height>0&&s.visibility!=='hidden'&&s.display!=='none';};
                 const primary="[data-message-author-role='user']";
-                const userSelector=document.querySelector(primary)?primary:"[data-role='user'],[data-testid='user-message']";
+                const userSelector=document.querySelector(primary)?primary:"[data-role='user'],[data-testid='user-message'],[data-testid='conversation-turn-user'],[data-turn='user']";
                 const users=[...document.querySelectorAll(userSelector)].filter(u=>!u.parentElement?.closest(userSelector));
-                const latest=users.at(-1);
-                if(!latest)return -1;
+                let latest=users.at(-1);
+                let anchor=latest&&(matches(latest)?latest:[...latest.querySelectorAll('p,div,span')].find(matches));
+                // Some versions put copy/edit labels in the user wrapper or
+                // omit its author-role attribute. Match the exact visible
+                // prompt bubble rather than the surrounding toolbar text.
+                if(!anchor){
+                    const exact=[...document.querySelectorAll('main p,main div,main span,article p,article div,article span')]
+                        .filter(e=>visible(e)&&matches(e)&&!e.closest('form,aside,nav,[contenteditable=true],#prompt-textarea,[data-message-author-role="assistant"]'))
+                        .filter(e=>![...e.children].some(matches));
+                    const found=exact.at(-1);
+                    if(found&&(!latest||latest.contains(found)||
+                        (latest.compareDocumentPosition(found)&Node.DOCUMENT_POSITION_FOLLOWING))){
+                        anchor=found;
+                        latest=found.closest(userSelector)||found;
+                    }
+                }
+                if(!anchor||!latest)return -1;
                 const id=latest.getAttribute('data-message-id')||latest.closest('[data-message-id]')?.getAttribute('data-message-id')||'';
                 const isNew=(id&&!args.oldIds.includes(id))||users.length>args.baselineCount;
-                if(!args.allowLatestExisting&&!isNew)return -1;
-                if(norm(latest.innerText)!==norm(args.prompt)&&norm(latest.textContent)!==norm(args.prompt))return -1;
-                const userTurn=latest.closest("article,[data-testid^='conversation-turn-']")||latest;
+                // For DOMs without recognizable message IDs, the pre-send
+                // image baseline plus an exact prompt anchor is mandatory.
+                if(!args.allowLatestExisting&&!isNew&&!args.hasImageBaseline)return -1;
+                const userTurn=anchor.closest("article,[data-testid^='conversation-turn-'],[data-turn='user']")||latest;
                 let best=-1,area=0;
                 for(let i=0;i<images.length;i++){
                     const img=images[i], rect=img.getBoundingClientRect(), style=getComputedStyle(img);
@@ -182,12 +201,15 @@ public sealed class ChatGptBrowserService(BrowserSession browser, AutomationProf
                        img.naturalWidth<320||img.naturalHeight<180)continue;
                     const src=img.currentSrc||img.src||'';
                     if(!src)continue;
+                    if(!args.allowLatestExisting&&args.oldImageSources.includes(src))continue;
+                    if(!args.allowLatestExisting&&!isNew&&!args.hasImageBaseline)continue;
                     const size=img.naturalWidth*img.naturalHeight;
                     if(size>area){area=size;best=i;}
                 }
                 return best;
             }
-            """, new { prompt, baselineCount, oldIds = oldIds.ToArray(), allowLatestExisting });
+            """, new { prompt, baselineCount, oldIds = oldIds.ToArray(), allowLatestExisting,
+                hasImageBaseline = oldImageSources is not null, oldImageSources = oldImageSources?.ToArray() ?? Array.Empty<string>() });
         return index >= 0 ? images.Nth(index) : null;
     }
 

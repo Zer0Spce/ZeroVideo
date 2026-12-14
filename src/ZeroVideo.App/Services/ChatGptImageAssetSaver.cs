@@ -183,6 +183,12 @@ async el => {
 
             if (allowScreenshot)
             {
+                if (await TryDownloadSchedulerImageAsync(page, image, temp, log, ct, requireThread))
+                {
+                    requireThread?.Invoke();
+                    File.Move(temp, destination, true);
+                    return true;
+                }
                 ct.ThrowIfCancellationRequested();
                 requireThread?.Invoke();
                 // User-requested final fallback: only the matched image,
@@ -209,6 +215,98 @@ async el => {
         finally
         {
             try { if (File.Exists(temp)) File.Delete(temp); } catch (IOException) { }
+        }
+    }
+
+    // Use ChatGPT's own image download action when the rendered image
+    // resource cannot be fetched. Scope to the matched image's reply or
+    // the viewer opened from that image, not a page-wide Download button.
+    internal static async Task<bool> TryDownloadSchedulerImageAsync(
+        IPage page, ILocator image, string destination, Action<string>? log,
+        CancellationToken ct, Action? requireThread = null)
+    {
+        var rawPath = destination + ".download-" + Guid.NewGuid().ToString("N");
+        var openedViewer = false;
+        try
+        {
+            requireThread?.Invoke();
+            ct.ThrowIfCancellationRequested();
+            var downloadSelector = "button[aria-label='Download' i], button[aria-label='Download image' i], button[aria-label='Save image' i], button[title='Download' i], button[title='Download image' i], [data-testid='download-image-button'], [data-testid='image-download-button'], a[download]";
+            async Task<ILocator?> FindButtonAsync(ILocator scope)
+            {
+                var controls = scope.Locator(downloadSelector);
+                var found = new List<ILocator>();
+                for (var i = 0; i < await controls.CountAsync(); i++)
+                {
+                    var c = controls.Nth(i);
+                    if (await c.IsVisibleAsync() && await c.IsEnabledAsync()) found.Add(c);
+                }
+                if (found.Count == 1) return found[0];
+                var named = scope.GetByRole(AriaRole.Button, new() { NameRegex = new System.Text.RegularExpressions.Regex(@"^\s*(Download|Download image|Save image)\s*$", System.Text.RegularExpressions.RegexOptions.IgnoreCase) });
+                return await named.CountAsync() == 1 && await named.IsVisibleAsync() && await named.IsEnabledAsync() ? named : null;
+            }
+
+            await image.ScrollIntoViewIfNeededAsync(new() { Timeout = 5000 });
+            await image.HoverAsync(new() { Timeout = 5000 });
+            ILocator? control = null;
+            // Nearest parent first; stop before common conversation/page roots.
+            for (var depth = 1; depth <= 6 && control is null; depth++)
+            {
+                var parent = image.Locator("xpath=" + string.Join("/", Enumerable.Repeat("..", depth)));
+                if (await parent.CountAsync() != 1) break;
+                if (await parent.EvaluateAsync<bool>("e => ['MAIN','BODY','HTML'].includes(e.tagName)")) break;
+                if (await parent.Locator("img").CountAsync() != 1) break;
+                control = await FindButtonAsync(parent);
+            }
+            if (control is null)
+            {
+                // Generated images commonly expose Download only in their
+                // expanded image viewer. Open just the selected image.
+                var existing = page.Locator("[role=dialog]:visible, [aria-modal=true]:visible");
+                if (await existing.CountAsync() > 0) return false;
+                await image.ClickAsync(new() { Timeout = 5000 });
+                openedViewer = true;
+                requireThread?.Invoke();
+                for (var i = 0; i < 12 && control is null; i++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    requireThread?.Invoke();
+                    var dialogs = page.Locator("[role=dialog]:visible, [aria-modal=true]:visible");
+                    for (var j = 0; j < await dialogs.CountAsync(); j++)
+                    {
+                        var d = dialogs.Nth(j);
+                        if (await d.Locator("img:visible").CountAsync() == 0) continue;
+                        control = await FindButtonAsync(d);
+                        if (control is not null) break;
+                    }
+                    if (control is null) await Task.Delay(250, ct);
+                }
+            }
+            if (control is null) return false;
+            requireThread?.Invoke();
+            ct.ThrowIfCancellationRequested();
+            var download = await page.RunAndWaitForDownloadAsync(
+                () => control.ClickAsync(new() { Timeout = 5000 }),
+                new() { Timeout = 15000 });
+            await download.SaveAsAsync(rawPath);
+            ct.ThrowIfCancellationRequested();
+            requireThread?.Invoke();
+            if (!await WriteSchedulerPngAsync(await File.ReadAllBytesAsync(rawPath, ct), destination, ct)) return false;
+            log?.Invoke("Scheduler thumbnail: downloaded the matched image using ChatGPT's own Download control.");
+            return true;
+        }
+        catch (Exception ex) when (ex is PlaywrightException or IOException or TimeoutException or NotSupportedException)
+        {
+            log?.Invoke("Scheduler thumbnail: native image download unavailable: " + ex.Message.Split('\n')[0]);
+            return false;
+        }
+        finally
+        {
+            if (openedViewer)
+            {
+                try { requireThread?.Invoke(); await page.Keyboard.PressAsync("Escape"); } catch (Exception ex) when (ex is PlaywrightException or InvalidOperationException) { }
+            }
+            try { if (File.Exists(rawPath)) File.Delete(rawPath); } catch (IOException) { }
         }
     }
 

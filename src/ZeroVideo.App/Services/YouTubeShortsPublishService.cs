@@ -1555,7 +1555,7 @@ public sealed class YouTubeShortsPublishService(BrowserSession browser)
         var noticeName = new Regex(@"We['’]re still checking your content", RegexOptions.IgnoreCase);
         var buttonName = new Regex(@"^\s*Got it\s*$", RegexOptions.IgnoreCase);
         var modals = page.Locator("tp-yt-paper-dialog, ytcp-dialog, ytcp-confirmation-dialog, [role=dialog], [role=alertdialog], dialog")
-            .Filter(new() { HasText = noticeName });
+            .Filter(new() { HasTextRegex = noticeName });
         for (var i = 0; i < await modals.CountAsync(); i++)
         {
             var modal = modals.Nth(i);

@@ -160,14 +160,15 @@ async Task VerifySchedulerThumbnailCaptureAsync()
         <main>
           <article data-testid="conversation-turn-1"><div data-message-author-role="user" data-message-id="old">make me a thumbnail for "Other title"</div></article>
           <article data-testid="conversation-turn-2"><div data-message-author-role="assistant"></div><img id="older" width="512" height="288"></article>
-          <article data-testid="conversation-turn-3"><div data-message-author-role="user" data-message-id="new">make me a thumbnail for "Test title"</div></article>
-          <article data-testid="conversation-turn-4"><div data-message-author-role="assistant"></div><div class="image-block"><img id="generated" width="512" height="288"></div></article>
+          <article data-testid="conversation-turn-3"><div data-message-author-role="user" data-message-id="new"><p>make me a thumbnail for "Test title"</p><button>Copy</button><button>Edit</button></div></article>
+          <article data-testid="conversation-turn-4"><div data-message-author-role="assistant"></div><div class="image-block"><img id="generated" width="512" height="288"><a id="download" download="generated.png">Download</a></div></article>
         </main>
         <script>
           for(const [id,color] of [['older','red'],['generated','blue']]){
             const canvas=document.createElement('canvas');canvas.width=1024;canvas.height=576;
             const ctx=canvas.getContext('2d');ctx.fillStyle=color;ctx.fillRect(0,0,1024,576);
             document.getElementById(id).src=canvas.toDataURL('image/png');
+            if(id==='generated')document.getElementById('download').href=document.getElementById(id).src;
           }
         </script>
         """);
@@ -184,6 +185,13 @@ async Task VerifySchedulerThumbnailCaptureAsync()
         "An unassigned image from the exact latest prompt can be recovered without regenerating.");
     Check(await ChatGptBrowserService.FindSchedulerThumbnailCandidateAsync(page,"make me a thumbnail for \"Other title\"",2,new HashSet<string>{"old","new"},true) is null,
         "Recovery must never assign an image from a different title.");
+    var source=await page.Locator("#generated").EvaluateAsync<string>("el=>el.currentSrc||el.src");
+    Check(await ChatGptBrowserService.FindSchedulerThumbnailCandidateAsync(page,prompt,1,oldIds,false,new HashSet<string>{source}) is null,
+        "An image that was already present before sending cannot satisfy a new thumbnail request.");
+    var nativeDestination=Path.Combine(baseDir,"scheduler-thumbnail-native-download.png");
+    Check(await ChatGptImageAssetSaver.TryDownloadSchedulerImageAsync(page,candidate!,nativeDestination,Console.WriteLine,CancellationToken.None) &&
+        File.Exists(nativeDestination) && new FileInfo(nativeDestination).Length>0,
+        "The matched image's own download link saves real PNG bytes via the browser download event.");
     var destination=Path.Combine(baseDir,"scheduler-thumbnail-capture.png");
     var saved=await ChatGptImageAssetSaver.TrySaveSchedulerThumbnailAsync(page,candidate!,destination,Console.WriteLine,CancellationToken.None);
     Check(saved && File.Exists(destination) && new FileInfo(destination).Length>0,
