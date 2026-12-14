@@ -2498,7 +2498,7 @@
                 <Button Content="Retry SEO" Command="{Binding RetryFlowSeoCommand}" Style="{StaticResource SecondaryButton}"/>
               </WrapPanel>
               <Button Content="Stop" Style="{StaticResource SecondaryButton}" Command="{Binding StopJobCommand}" HorizontalAlignment="Left" Margin="0,5,0,0"/>
-              <TextBlock Text="Write SEO fills missing packs for checked videos; Retry SEO regenerates all checked packs. Click a thumbnail to choose a PNG or JPG (up to 2 MB). An uncertain submission stops the queue for Studio review." TextWrapping="Wrap" Foreground="{StaticResource Muted}" Margin="0,5,0,0"/>
+              <TextBlock Text="Write SEO fills missing packs for checked videos; Retry SEO regenerates all checked packs. Click a thumbnail to choose a PNG or JPG. No local file-size cap; YouTube may enforce its own upload limits. An uncertain submission stops the queue for Studio review." TextWrapping="Wrap" Foreground="{StaticResource Muted}" Margin="0,5,0,0"/>
             </StackPanel>
           </Border>
           <ScrollViewer VerticalScrollBarVisibility="Auto">

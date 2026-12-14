@@ -1067,10 +1067,10 @@ public sealed class YouTubeShortsPublishService(BrowserSession browser)
         if (!File.Exists(videoPath) || new FileInfo(videoPath).Length == 0 ||
             !videoPath.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase))
             return "YouTube: NOT_SUBMITTED; completed MP4 required.";
-        if (!File.Exists(thumbnailPath) || new FileInfo(thumbnailPath).Length > 2 * 1024 * 1024 ||
+        if (!File.Exists(thumbnailPath) ||
             new FileInfo(thumbnailPath).Length == 0 ||
             !new[] { ".png", ".jpg", ".jpeg" }.Contains(Path.GetExtension(thumbnailPath), StringComparer.OrdinalIgnoreCase))
-            return "YouTube: NOT_SUBMITTED; custom PNG/JPG thumbnail must exist and be no larger than 2 MB.";
+            return "YouTube: NOT_SUBMITTED; custom PNG/JPG thumbnail must exist and be non-empty.";
         if (string.IsNullOrWhiteSpace(tags) || tags.Length > 500 || slot <= DateTimeOffset.Now.AddMinutes(20) ||
             slot.Offset != YouTubeFlowSchedulePolicy.Offset ||
             TimeZoneInfo.Local.GetUtcOffset(slot) != YouTubeFlowSchedulePolicy.Offset)

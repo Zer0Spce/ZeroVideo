@@ -71,6 +71,13 @@ void VerifyFlowSchedulerCadence()
     Check(YouTubeFlowSchedulePolicy.TryReadStudioDateTime("Dec 15, 2026 7:00 AM", out var parsed) && parsed == last, "Read exact Studio AM time.");
     Check(YouTubeFlowSchedulePolicy.TryReadStudioDateTime("Dec 15, 2026 11:00 PM", out parsed) && parsed == first, "Read exact Studio PM time.");
     Check(!YouTubeFlowSchedulePolicy.TryReadStudioDateTime("Dec 15, 2026", out _), "Never guess a schedule time from the date alone.");
+    Check(YouTubeFlowSchedulePolicy.TryReadScheduledTooltip("Scheduled to publish on December 15, 2026 at 11:00\u202FPM", "", out parsed) && parsed == first, "Read exact date and time from Scheduled hover tooltip, including narrow spaces.");
+    Check(YouTubeFlowSchedulePolicy.TryReadScheduledTooltip("7:00 AM", "Dec 15, 2026", out parsed) && parsed == last, "Read time-only tooltip with the same row's date.");
+    Check(YouTubeFlowSchedulePolicy.TryReadScheduledTooltip("15 Dec 2026 at 23:00", "", out parsed) && parsed == first, "Support day-first tooltip format and 24-hour time.");
+    Check(!YouTubeFlowSchedulePolicy.TryReadScheduledTooltip("GMT+08:00", "Dec 15, 2026", out _), "Do not confuse timezone offset with a schedule time.");
+    Check(!YouTubeFlowSchedulePolicy.TryReadScheduledTooltip("Dec 15, 2026 at 7:00 AM (GMT-08:00)", "", out _), "Do not assume an explicitly different timezone is Philippine time.");
+    Check(!YouTubeFlowSchedulePolicy.TryReadScheduledTooltip("Scheduled", "Dec 15, 2026", out _), "A Scheduled label alone does not prove the time.");
+    Check(YouTubeFlowSchedulePolicy.IsKnownVisibility("Scheduled") && YouTubeFlowSchedulePolicy.IsKnownVisibility("Public") && !YouTubeFlowSchedulePolicy.IsKnownVisibility(""), "Rows must have recognizable visibility before trusting the scan.");
     Check(YouTubeFlowSchedulePolicy.IsPhilippineTimeZone("Time zone: (GMT+08:00)") && !YouTubeFlowSchedulePolicy.IsPhilippineTimeZone("GMT-08:00"), "Require Philippine timezone.");
     Check(YouTubeFlowChannelReader.ChannelFromUrl("https://studio.youtube.com/channel/UCabc123/videos/upload") == "UCabc123", "Channel identity is taken from Studio.");
 }

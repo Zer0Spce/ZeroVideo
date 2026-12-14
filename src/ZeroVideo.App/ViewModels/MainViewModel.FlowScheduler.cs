@@ -151,8 +151,8 @@ public sealed partial class MainViewModel
                 if (dialog.ShowDialog() != true) return Task.CompletedTask;
                 var source = dialog.FileName;
                 var size = new FileInfo(source).Length;
-                if (size <= 0 || size > 2 * 1024 * 1024)
-                    throw new InvalidDataException("Use a PNG or JPG thumbnail smaller than 2 MB.");
+                if (size <= 0)
+                    throw new InvalidDataException("Choose a non-empty PNG or JPG thumbnail.");
                 var extension = Path.GetExtension(source).ToLowerInvariant();
                 if (!new[] { ".png", ".jpg", ".jpeg" }.Contains(extension))
                     throw new InvalidDataException("Choose a PNG or JPEG file.");
@@ -363,8 +363,8 @@ public sealed partial class MainViewModel
         {
             if (!File.Exists(item.VideoPath) || new FileInfo(item.VideoPath).Length == 0)
                 throw new FileNotFoundException("Completed video missing: " + item.Title);
-            if (!File.Exists(item.ThumbnailPath) || new FileInfo(item.ThumbnailPath).Length is <= 0 or > 2 * 1024 * 1024 || item.ThumbnailPreview is null)
-                throw new InvalidOperationException("Select a valid PNG/JPG custom thumbnail (up to 2 MB) for " + item.Title);
+            if (!File.Exists(item.ThumbnailPath) || new FileInfo(item.ThumbnailPath).Length <= 0 || item.ThumbnailPreview is null)
+                throw new InvalidOperationException("Select a valid PNG/JPG custom thumbnail for " + item.Title);
         }
         // Generate missing metadata first, so an SEO failure cannot leave a draft.
         foreach (var item in items)
