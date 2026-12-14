@@ -40,6 +40,8 @@ try
     VerifyYouTubeFlowFinishing();
     VerifyFluxScenePrompts();
     await VerifyTextSendConfirmationAsync();
+    await VerifyFlowScheduleCommitAsync();
+    await VerifySchedulerThumbnailSendAsync();
     await VerifyPixabayNarrationTopicFiltering();
     VerifyRightsReviewedScreencapImport();
     await VerifyChatGptArtworkMixedIntoChronologicalScenes();
@@ -144,6 +146,102 @@ void VerifyFluxScenePrompts()
     Check(hand.Contains("style-appropriate finger count")&&hand.Contains("connected to wrists"),
         "Hand interaction gets specific guidance without forcing five fingers on cartoons.");
     Console.WriteLine("PASS: FLUX scene-focused prompts and conditional anatomy");
+}
+
+async Task VerifySchedulerThumbnailSendAsync()
+{
+    using var playwright = await Microsoft.Playwright.Playwright.CreateAsync();
+    await using var browser = await playwright.Chromium.LaunchAsync(new(){Channel="msedge",Headless=true});
+    var page = await browser.NewPageAsync();
+    await page.SetContentAsync("""
+        <main><div id="conversation"></div></main>
+        <div id="prompt-textarea" contenteditable="true" style="min-height:30px;border:1px solid gray"></div>
+        <button aria-label="Send">Send</button>
+        <script>
+        window.clicks=0;window.sent=0;window.lastPrompt='';
+        const input=document.querySelector('#prompt-textarea');
+        document.querySelector('button').addEventListener('click',e=>{
+          if(!e.isTrusted)return;
+          window.clicks++;
+          if(window.clicks===1)return;
+          const draft=input.innerText;
+          if(!draft)return;
+          const user=document.createElement('div');
+          user.setAttribute('data-message-author-role','user');
+          user.setAttribute('data-message-id','new-message');
+          user.textContent=draft;
+          document.querySelector('#conversation').append(user);
+          input.textContent='';
+          window.lastPrompt=draft;
+          window.sent++;
+        });
+        </script>
+        """);
+    var prompt=ChatGptBrowserService.BuildSchedulerThumbnailPrompt("Test title");
+    var guards=0;
+    await ChatGptBrowserService.SendSchedulerThumbnailPromptAsync(page,prompt,
+        new[]{"#prompt-textarea"},new[]{"button[aria-label='Send']"},Array.Empty<string>(),
+        0,new HashSet<string>(),()=>guards++,Console.WriteLine,CancellationToken.None);
+    Check(await page.EvaluateAsync<int>("window.clicks")==2 &&
+        await page.EvaluateAsync<int>("window.sent")==1 &&
+        await page.EvaluateAsync<string>("window.lastPrompt")==prompt && guards>1,
+        "Retry an ignored Send click, submit the exact unmodified prompt once, and verify thread guards throughout.");
+    await page.CloseAsync();
+}
+
+async Task VerifyFlowScheduleCommitAsync()
+{
+    // Real browser fixture: typing a new time is NOT a committed change.
+    // Tab leaves the dropdown open; only Enter or an exact option selection
+    // commits the value and allows the final button to schedule.
+    using var playwright = await Microsoft.Playwright.Playwright.CreateAsync();
+    await using var browser = await playwright.Chromium.LaunchAsync(new(){Channel="msedge",Headless=true});
+    var page = await browser.NewPageAsync();
+    await page.SetContentAsync("""
+        <ytcp-uploads-dialog style="display:block">
+          <ytcp-video-visibility-select style="display:block">
+            <span>Schedule as public</span>
+            <button id="datepicker-trigger">Dec 15, 2026</button>
+            <input id="time-of-day-trigger" value="12:00 AM" aria-expanded="false">
+            <div id="time-menu" role="listbox" hidden>
+              <div role="option">12:00 AM</div><div role="option">12:15 AM</div>
+              <div role="option">7:00 AM</div><div role="option">11:00 PM</div>
+            </div>
+          </ytcp-video-visibility-select>
+          <div>Checking 4% ... 10 minutes left</div>
+          <button id="done-button">Schedule</button>
+        </ytcp-uploads-dialog>
+        <script>
+          window.committed='12:00 AM';window.enters=0;window.scheduled=0;
+          const input=document.querySelector('input'),menu=document.querySelector('#time-menu');
+          function open(){menu.hidden=false;input.setAttribute('aria-expanded','true');}
+          function commit(value){input.value=value;window.committed=value;menu.hidden=true;input.setAttribute('aria-expanded','false');}
+          input.addEventListener('focus',open);input.addEventListener('input',open);
+          input.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();window.enters++;commit(input.value);}});
+          menu.addEventListener('click',e=>{if(e.target.getAttribute('role')==='option')commit(e.target.textContent);});
+          document.querySelector('#done-button').addEventListener('click',()=>{
+            if(!menu.hidden)return;
+            window.scheduled++;
+            document.querySelector('ytcp-uploads-dialog').hidden=true;
+          });
+        </script>
+        """);
+    var visibility = page.Locator("ytcp-video-visibility-select");
+    var slot = new DateTimeOffset(2026,12,15,23,0,0,TimeSpan.FromHours(8));
+    // An already typed value with an open menu must not pass the final guard.
+    await page.Locator("#time-of-day-trigger").FillAsync("11:00 PM");
+    var blocked = await YouTubeShortsPublishService.SubmitFlowScheduleAsync(page,slot,null,CancellationToken.None);
+    Check(blocked.StartsWith("YouTube: NOT_SUBMITTED") && await page.EvaluateAsync<int>("window.scheduled")==0,
+        "Never click Schedule while the time dropdown is open.");
+    await YouTubeShortsPublishService.SetFlowTimeAsync(page,visibility,slot.DateTime,Console.WriteLine,CancellationToken.None);
+    Check(await page.EvaluateAsync<string>("window.committed")=="11:00 PM" &&
+          await page.EvaluateAsync<int>("window.enters")==1 &&
+          await page.Locator("#time-menu").IsHiddenAsync(),
+          "Press Enter and close the time menu even if the desired time was already typed.");
+    var result = await YouTubeShortsPublishService.SubmitFlowScheduleAsync(page,slot,Console.WriteLine,CancellationToken.None);
+    Check(result.StartsWith("YouTube: SUBMISSION_ATTEMPTED") && await page.EvaluateAsync<int>("window.scheduled")==1,
+        "Click Schedule once when the committed date and time match, even while checks are running.");
+    await page.CloseAsync();
 }
 
 async Task VerifyTextSendConfirmationAsync()

@@ -60,48 +60,9 @@ public sealed class ChatGptBrowserService(BrowserSession browser, AutomationProf
             "els => els.map(e=>e.getAttribute('data-message-id')||e.closest('[data-message-id]')?.getAttribute('data-message-id')||'').filter(Boolean)");
         var oldIds = baselineIds.ToHashSet(StringComparer.Ordinal);
 
-        // Enter the user's exact prompt without extra text, request IDs,
-        // routing canvas, attachments, or automatic new-chat behavior.
-        ILocator? editor = null;
-        foreach (var css in new[] { "#prompt-textarea", "textarea[data-testid='prompt-textarea']" }
-            .Concat(profile.ChatGpt.PromptInputs).Distinct())
-        {
-            var matches = page.Locator(css);
-            for (var i = 0; i < await matches.CountAsync(); i++)
-            {
-                var candidate = matches.Nth(i);
-                if (await candidate.IsVisibleAsync() && await candidate.IsEditableAsync()) { editor = candidate; break; }
-            }
-            if (editor is not null) break;
-        }
-        if (editor is null) throw new InvalidOperationException("The designated conversation's prompt box was not found.");
-        RequireSchedulerThumbnailThread(page);
-        var existing = await editor.EvaluateAsync<string>("el => typeof el.value==='string'?el.value:(el.innerText||el.textContent||'')");
-        if (!string.IsNullOrWhiteSpace(existing) && existing.Trim() != prompt)
-            throw new InvalidOperationException("The designated thumbnail conversation contains an unsent draft. Clear it before running Add Thumbnails.");
-        await editor.FillAsync(prompt, new() { Timeout = 15000 });
-        var actual = await editor.EvaluateAsync<string>("el => typeof el.value==='string'?el.value:(el.innerText||el.textContent||'')");
-        if (!string.Equals(actual.Trim(), prompt, StringComparison.Ordinal))
-            throw new InvalidOperationException("ChatGPT did not retain the exact thumbnail prompt.");
-        RequireSchedulerThumbnailThread(page);
-        ILocator? send = null;
-        for (var poll = 0; poll < 60; poll++)
-        {
-            ct.ThrowIfCancellationRequested();
-            RequireSchedulerThumbnailThread(page);
-            foreach (var css in new[] { "button[data-testid='send-button']", "button[aria-label='Send prompt' i]", "button[aria-label='Send message' i]" })
-            {
-                var matches = page.Locator(css);
-                if (await matches.CountAsync() == 1 && await matches.IsVisibleAsync() && await matches.IsEnabledAsync())
-                { send = matches; break; }
-            }
-            if (send is not null) break;
-            await Task.Delay(250, ct);
-        }
-        if (send is null) throw new InvalidOperationException("Send was not enabled in the designated thumbnail conversation.");
-        RequireSchedulerThumbnailThread(page);
-        log?.Invoke("Scheduler thumbnail: sending exact prompt in the fixed conversation: " + prompt);
-        await send.ClickAsync(new() { Timeout = 10000 });
+        await SendSchedulerThumbnailPromptAsync(page, prompt, profile.ChatGpt.PromptInputs,
+            profile.ChatGpt.SendButtons, profile.ChatGpt.StopButtons, baselineCount, oldIds,
+            () => RequireSchedulerThumbnailThread(page), log, ct);
         // Never resend automatically. Associate the image with this newly
         // submitted user turn, even if an identical title appears earlier.
         var turns = page.Locator("[data-message-author-role='user'], [data-message-author-role='assistant']");
@@ -157,6 +118,146 @@ public sealed class ChatGptBrowserService(BrowserSession browser, AutomationProf
             await Task.Delay(1250, ct);
         }
         throw new TimeoutException("The exact thumbnail prompt did not return a downloadable new full-resolution image in the designated conversation. No other conversation was used.");
+    }
+
+    // A separate exact-text handoff: no JSON request marker, image routing
+    // canvas or new-chat behavior. Confirm that React actually accepted Send.
+    internal static async Task SendSchedulerThumbnailPromptAsync(IPage page, string prompt,
+        IEnumerable<string> configuredInputs, IEnumerable<string> configuredSend,
+        IEnumerable<string> configuredStops, int baselineCount, HashSet<string> oldIds,
+        Action requireThread, Action<string>? log, CancellationToken ct)
+    {
+        var inputs = new[] { "#prompt-textarea", "textarea[data-testid='prompt-textarea']" }
+            .Concat(configuredInputs).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().ToArray();
+        var buttons = new[] { "[data-testid='send-button']", "button[aria-label='Send prompt' i]",
+            "button[aria-label='Send message' i]", "button[aria-label='Send' i]" }
+            .Concat(configuredSend).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().ToArray();
+        var stops = new[] { "[data-testid='stop-button']", "button[aria-label='Stop generating' i]",
+            "button[aria-label='Stop response' i]" }.Concat(configuredStops).Distinct().ToArray();
+        async Task<ILocator?> FindEditorAsync()
+        {
+            foreach (var css in inputs)
+            {
+                var matches = page.Locator(css);
+                for (var i = 0; i < await matches.CountAsync(); i++)
+                {
+                    var candidate = matches.Nth(i);
+                    if (await candidate.IsVisibleAsync() && await candidate.IsEditableAsync()) return candidate;
+                }
+            }
+            return null;
+        }
+        static async Task<string> ReadDraftAsync(ILocator editor) =>
+            (await editor.EvaluateAsync<string>("el => typeof el.value==='string'?el.value:(el.innerText||el.textContent||'')")).Trim();
+        async Task<bool> HasNewUserTurnAsync()
+        {
+            var turns = page.Locator("[data-message-author-role='user']");
+            var count = await turns.CountAsync();
+            for (var i = 0; i < count; i++)
+            {
+                var turn = turns.Nth(i);
+                var id = await turn.EvaluateAsync<string>("e=>e.getAttribute('data-message-id')||e.closest('[data-message-id]')?.getAttribute('data-message-id')||''");
+                if ((id.Length > 0 && !oldIds.Contains(id) || i >= baselineCount) &&
+                    string.Equals((await turn.InnerTextAsync()).Trim(), prompt, StringComparison.Ordinal)) return true;
+            }
+            return false;
+        }
+        requireThread();
+        await ChatGptComposer.WaitForTextIdleAsync(page, inputs, stops, log, ct);
+        var editor = await FindEditorAsync() ?? throw new InvalidOperationException("The designated conversation's prompt box was not found.");
+        var draft = await ReadDraftAsync(editor);
+        if (draft.Length > 0 && !string.Equals(draft, prompt, StringComparison.Ordinal))
+            throw new InvalidOperationException("The designated thumbnail conversation contains a different unsent draft. Clear it before Add Thumbnails.");
+        requireThread();
+        if (draft.Length == 0)
+        {
+            // Real keyboard insertion updates ProseMirror's state reliably,
+            // whereas a DOM-only fill can leave the Send arrow disabled.
+            await editor.ClickAsync(new() { Timeout = 10000 });
+            await page.Keyboard.InsertTextAsync(prompt);
+        }
+        for (var poll = 0; poll < 20; poll++)
+        {
+            ct.ThrowIfCancellationRequested();
+            requireThread();
+            if (await HasNewUserTurnAsync() || await AnyVisibleAsync(page, stops)) return;
+            editor = await FindEditorAsync();
+            if (editor is not null && string.Equals(await ReadDraftAsync(editor), prompt, StringComparison.Ordinal)) break;
+            if (poll == 19) throw new InvalidOperationException("ChatGPT did not retain the exact thumbnail prompt in its live composer.");
+            await Task.Delay(250, ct);
+        }
+        var attempts = 0;
+        var nextClick = DateTime.UtcNow;
+        var deadline = DateTime.UtcNow.AddSeconds(75);
+        var emptySamples = 0;
+        while (DateTime.UtcNow < deadline)
+        {
+            ct.ThrowIfCancellationRequested();
+            requireThread();
+            if (await HasNewUserTurnAsync() || await AnyVisibleAsync(page, stops))
+            {
+                log?.Invoke("Scheduler thumbnail: prompt accepted; waiting for its new image.");
+                return;
+            }
+            editor = await FindEditorAsync();
+            if (editor is null) { await Task.Delay(350, ct); continue; }
+            draft = await ReadDraftAsync(editor);
+            if (draft.Length == 0)
+            {
+                // A cleared draft after a Send click is a handoff. Never
+                // reinsert it or click again while the response is loading.
+                if (attempts > 0 && ++emptySamples >= 3) return;
+                await Task.Delay(350, ct);
+                continue;
+            }
+            emptySamples = 0;
+            if (!string.Equals(draft, prompt, StringComparison.Ordinal))
+                throw new InvalidOperationException("The live thumbnail draft changed; no additional Send click attempted.");
+            if (DateTime.UtcNow >= nextClick && attempts < 4)
+            {
+                ILocator? send = null;
+                foreach (var css in buttons)
+                {
+                    var candidates = page.Locator(css);
+                    for (var i = 0; i < await candidates.CountAsync(); i++)
+                    {
+                        var candidate = candidates.Nth(i);
+                        if (!await candidate.IsVisibleAsync() || !await candidate.IsEnabledAsync() ||
+                            string.Equals(await candidate.GetAttributeAsync("aria-disabled"), "true", StringComparison.OrdinalIgnoreCase)) continue;
+                        var testId = await candidate.GetAttributeAsync("data-testid") ?? "";
+                        var label = await candidate.GetAttributeAsync("aria-label") ?? "";
+                        if (testId == "send-button" || label.Equals("Send", StringComparison.OrdinalIgnoreCase) ||
+                            label.Equals("Send prompt", StringComparison.OrdinalIgnoreCase) ||
+                            label.Equals("Send message", StringComparison.OrdinalIgnoreCase))
+                        { send = candidate; break; }
+                    }
+                    if (send is not null) break;
+                }
+                requireThread();
+                if (await HasNewUserTurnAsync() || await AnyVisibleAsync(page, stops)) return;
+                if (!string.Equals(await ReadDraftAsync(editor), prompt, StringComparison.Ordinal)) continue;
+                if (send is not null)
+                {
+                    attempts++;
+                    nextClick = DateTime.UtcNow.AddSeconds(4);
+                    try { await send.ClickAsync(new() { Timeout = 3000 }); }
+                    catch (PlaywrightException ex) { log?.Invoke("Scheduler thumbnail: Send control changed: " + ex.Message.Split('\n')[0]); }
+                    log?.Invoke("Scheduler thumbnail: Send attempt " + attempts + "; checking whether ChatGPT accepted the exact prompt.");
+                }
+                else if (attempts == 0 && deadline - DateTime.UtcNow < TimeSpan.FromSeconds(55))
+                {
+                    // If the send arrow cannot be located but the verified
+                    // composer is ready, Enter is the normal keyboard action.
+                    attempts++;
+                    nextClick = DateTime.UtcNow.AddSeconds(4);
+                    await editor.PressAsync("Enter", new() { Timeout = 5000 });
+                    log?.Invoke("Scheduler thumbnail: used Enter in the exact prompt composer.");
+                }
+            }
+            if (attempts >= 4 && DateTime.UtcNow >= nextClick) break;
+            await Task.Delay(350, ct);
+        }
+        throw new TimeoutException("ChatGPT did not accept the thumbnail prompt. The exact draft was retained; no other conversation was used.");
     }
 
     public async Task<VideoProject> GenerateOutlineAsync(VideoProject seed, ZeroVideoSettings settings, string prompt, Action<string>? log = null, CancellationToken ct = default)

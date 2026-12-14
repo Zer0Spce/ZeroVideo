@@ -1312,11 +1312,106 @@ public sealed class YouTubeShortsPublishService(BrowserSession browser)
         throw new InvalidOperationException("Studio did not commit date " + desired + ".");
     }
 
-    private static async Task SetFlowTimeAsync(IPage page, ILocator visibility, DateTime target, Action<string>? log, CancellationToken ct)
+    private static async Task<bool> FlowTimeMenuOpenAsync(IPage page, ILocator visibility)
+    {
+        // The visible quarter-hour choices identify the real time popup,
+        // including Studio versions that render it outside the input host.
+        // Do not mistake the current textbox value for an open option.
+        var choices = page.GetByText(new Regex(@"^\s*\d{1,2}:(?:00|15|30|45)\s*(?:AM|PM)\s*$", RegexOptions.IgnoreCase));
+        var distinct = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < await choices.CountAsync(); i++)
+        {
+            var option = choices.Nth(i);
+            if (!await option.IsVisibleAsync()) continue;
+            var label = (await option.InnerTextAsync()).Trim();
+            if (FlowClock.IsMatch(label)) distinct.Add(label);
+            if (distinct.Count >= 2) return true;
+        }
+        var input = await FlowTimeInputAsync(visibility);
+        return input is not null && await input.EvaluateAsync<bool>(
+            """
+            el => {
+                for(let n=el;n;n=n.parentElement||n.getRootNode()?.host||null){
+                    if(n.getAttribute('aria-expanded')==='true' &&
+                       (n===el || /time|combobox|dropdown/i.test([n.localName,n.id,n.getAttribute('role')].join(' ')))) return true;
+                    if(n.localName==='ytcp-video-visibility-select')break;
+                }
+                return false;
+            }
+            """);
+    }
+
+    private static async Task<bool> CloseFlowTimeMenuAsync(IPage page, ILocator visibility, DateTime target, Action<string>? log, CancellationToken ct)
+    {
+        if (!await FlowTimeMenuOpenAsync(page, visibility)) return true;
+        // Enter normally closes the menu. If this Studio build keeps the
+        // dropdown open, select the exact matching quarter-hour entry.
+        var desired = target.ToString("h:mm tt", System.Globalization.CultureInfo.GetCultureInfo("en-US"));
+        var labels = page.GetByText(new Regex(@"^\s*" + Regex.Escape(desired).Replace(@"\ ", @"\s*").Replace(" ", @"\s*") + @"\s*$", RegexOptions.IgnoreCase));
+        var options = new List<ILocator>();
+        for (var i = 0; i < await labels.CountAsync(); i++)
+        {
+            var option = labels.Nth(i);
+            if (!await option.IsVisibleAsync()) continue;
+            if (await option.EvaluateAsync<bool>(
+                "el => !el.matches('input,textarea') && !el.closest('button#done-button,ytcp-button#done-button')")) options.Add(option);
+        }
+        if (options.Count == 1)
+        {
+            await options[0].ScrollIntoViewIfNeededAsync(new() { Timeout = 5000 });
+            await options[0].ClickAsync(new() { Timeout = 5000 });
+            log?.Invoke("YouTube Flow: selected exact time from the still-open dropdown: " + desired);
+        }
+        // Click non-interactive schedule text, not another dropdown or the
+        // final action. A first outside click must never be mistaken for a
+        // successful Schedule click.
+        if (await FlowTimeMenuOpenAsync(page, visibility))
+        {
+            var heading = visibility.GetByText("Schedule as public", new() { Exact = true });
+            if (await heading.CountAsync() == 1 && await heading.IsVisibleAsync())
+                await heading.ClickAsync(new() { Timeout = 5000 });
+            else
+            {
+                var input = await FlowTimeInputAsync(visibility);
+                if (input is not null) await input.PressAsync("Escape", new() { Timeout = 5000 });
+            }
+        }
+        for (var poll = 0; poll < 12; poll++)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!await FlowTimeMenuOpenAsync(page, visibility)) return true;
+            await Task.Delay(200, ct);
+        }
+        return false;
+    }
+
+    private static async Task CommitFlowTimeInputAsync(IPage page, ILocator visibility, ILocator input,
+        string value, DateTime target, bool typeKeys, Action<string>? log, CancellationToken ct)
+    {
+        await input.ClickAsync(new() { Timeout = 8000 });
+        if (typeKeys)
+        {
+            await input.PressAsync("Control+a", new() { Timeout = 8000 });
+            await input.PressSequentiallyAsync(value, new() { Delay = 35, Timeout = 8000 });
+        }
+        else await input.FillAsync(value, new() { Timeout = 8000 });
+        // The editable clock is a combobox. Tab can move focus to one of
+        // its options while leaving the typed value uncommitted.
+        await input.PressAsync("Enter", new() { Timeout = 8000 });
+        log?.Invoke("YouTube Flow: pressed Enter to commit the schedule time.");
+        await Task.Delay(300, ct);
+        if (!await CloseFlowTimeMenuAsync(page, visibility, target, log, ct))
+            throw new InvalidOperationException("The time dropdown remained open after Enter.");
+        // The closed popup and a fresh DOM readback are mandatory before
+        // Schedule; a visible draft textbox alone is insufficient evidence.
+    }
+
+    internal static async Task SetFlowTimeAsync(IPage page, ILocator visibility, DateTime target, Action<string>? log, CancellationToken ct)
     {
         var desired = target.ToString("h:mm tt", System.Globalization.CultureInfo.GetCultureInfo("en-US"));
         var (_, initial) = await FlowScheduleFieldsAsync(visibility);
-        if (initial is not null && YouTubeStudioControlPolicy.MatchesScheduleTime(await ReadFlowFieldAsync(initial), target)) return;
+        if (initial is not null && YouTubeStudioControlPolicy.MatchesScheduleTime(await ReadFlowFieldAsync(initial), target) &&
+            !await FlowTimeMenuOpenAsync(page, visibility)) return;
         for (var attempt = 0; attempt < 3; attempt++)
         {
             ct.ThrowIfCancellationRequested();
@@ -1326,7 +1421,7 @@ public sealed class YouTubeShortsPublishService(BrowserSession browser)
                 var type = await input.GetAttributeAsync("type");
                 var value = type == "time" ? target.ToString("HH:mm") : desired;
                 log?.Invoke("YouTube Flow: setting editable time field to " + value + " (attempt " + (attempt + 1) + ").");
-                try { await CommitFlowInputAsync(input, value, attempt > 0 && type != "time"); }
+                try { await CommitFlowTimeInputAsync(page, visibility, input, value, target, attempt > 0 && type != "time", log, ct); }
                 catch (PlaywrightException ex) { log?.Invoke("Time field rerendered: " + ex.Message.Split('\n')[0]); }
             }
             else
@@ -1337,7 +1432,7 @@ public sealed class YouTubeShortsPublishService(BrowserSession browser)
                 // Some Studio versions still use a floating time picker.
                 var popupInput = page.Locator("ytcp-time-of-day-picker input:visible, tp-yt-paper-dialog:visible input[aria-label*='Time' i]");
                 if (await popupInput.CountAsync() == 1 && await popupInput.IsEditableAsync())
-                    await CommitFlowInputAsync(popupInput, desired, attempt > 0);
+                    await CommitFlowTimeInputAsync(page, visibility, popupInput, desired, target, attempt > 0, log, ct);
                 else
                 {
                     var options = page.Locator("ytcp-time-of-day-picker tp-yt-paper-item:visible, tp-yt-paper-dialog:visible [role=option], tp-yt-paper-dialog:visible tp-yt-paper-item:visible");
@@ -1357,9 +1452,10 @@ public sealed class YouTubeShortsPublishService(BrowserSession browser)
             {
                 ct.ThrowIfCancellationRequested();
                 var (_, time) = await FlowScheduleFieldsAsync(visibility);
-                if (time is not null && YouTubeStudioControlPolicy.MatchesScheduleTime(await ReadFlowFieldAsync(time), target))
+                if (time is not null && !await FlowTimeMenuOpenAsync(page, visibility) &&
+                    YouTubeStudioControlPolicy.MatchesScheduleTime(await ReadFlowFieldAsync(time), target))
                 {
-                    log?.Invoke("YouTube Flow: time committed and verified: " + desired);
+                    log?.Invoke("YouTube Flow: time committed, dropdown closed and verified: " + desired);
                     return;
                 }
                 await Task.Delay(250, ct);
@@ -1439,7 +1535,7 @@ public sealed class YouTubeShortsPublishService(BrowserSession browser)
         }
     }
 
-    private static async Task<string> SubmitFlowScheduleAsync(IPage page, DateTimeOffset slot, Action<string>? log, CancellationToken ct)
+    internal static async Task<string> SubmitFlowScheduleAsync(IPage page, DateTimeOffset slot, Action<string>? log, CancellationToken ct)
     {
         var dialog = page.Locator("ytcp-uploads-dialog").Last;
         var visibility = dialog.Locator("ytcp-video-visibility-select:visible");
@@ -1453,6 +1549,8 @@ public sealed class YouTubeShortsPublishService(BrowserSession browser)
         if (final is null || !await final.IsEnabledAsync() ||
             !YouTubeStudioControlPolicy.IsExpectedFinalAction(true, await final.InnerTextAsync()))
             return "YouTube: NOT_SUBMITTED; Schedule button is not enabled. Studio may require a check or another action.";
+        if (await FlowTimeMenuOpenAsync(page, visibility))
+            return "YouTube: NOT_SUBMITTED; the time dropdown is still open. No Schedule click attempted.";
         if (!await FlowScheduleReadbackAsync(visibility, target, log, true))
             return "YouTube: NOT_SUBMITTED; date/time changed before scheduling.";
         ct.ThrowIfCancellationRequested();
@@ -1463,9 +1561,18 @@ public sealed class YouTubeShortsPublishService(BrowserSession browser)
             log?.Invoke("Schedule click outcome uncertain: " + ex.Message.Split('\n')[0]);
             return "YouTube: SUBMISSION_ATTEMPTED; checking the live Content list for the exact assigned slot.";
         }
-        // The channel listing is the definitive receipt. Do not wait for
-        // processing, HD conversion or checks, and never click twice.
-        return "YouTube: SUBMISSION_ATTEMPTED; Schedule clicked. Verifying the exact assigned slot in Content.";
+        // Give the UI a brief chance to acknowledge the click; never wait
+        // for processing or copyright checks, and never blindly click twice.
+        for (var poll = 0; poll < 12; poll++)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (await dialog.CountAsync() == 0 || !await dialog.IsVisibleAsync())
+                return "YouTube: SUBMISSION_ATTEMPTED; upload dialog closed after Schedule. Verifying Content.";
+            await Task.Delay(250, ct);
+        }
+        await SaveEvidenceAsync(page, "Flow-Schedule-Dialog-Still-Open", log);
+        log?.Invoke("YouTube Flow: Schedule was clicked but the upload dialog is still open; the click is not a confirmed submission.");
+        return "YouTube: SUBMISSION_ATTEMPTED; Schedule clicked, but the dialog remained open. Verifying Content before reporting success.";
     }
 
     private static string NormalizeFlowText(string value) =>
