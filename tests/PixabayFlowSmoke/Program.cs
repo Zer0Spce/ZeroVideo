@@ -90,6 +90,28 @@ void VerifyFlowSchedulerCadence()
     Check(!YouTubeFlowChannelReader.IsRegularVideosUrl("https://studio.youtube.com/channel/UCabc123/videos/short", "UCabc123"), "Shorts must never enter the long-form schedule scan.");
     Check(!YouTubeFlowChannelReader.IsRegularVideosUrl("https://studio.youtube.com/channel/UCabc123/videos/live", "UCabc123"), "Live streams must not enter the regular Videos scan.");
     Check(!YouTubeFlowChannelReader.IsRegularVideosUrl("https://studio.youtube.com/channel/UCdifferent/videos/upload", "UCabc123"), "Prevent scanning another channel.");
+    Check(YouTubeFlowShortsProductionPolicy.Seconds("1:00")==60 &&
+        YouTubeFlowShortsProductionPolicy.Seconds("1:30")==90 &&
+        YouTubeFlowShortsProductionPolicy.Seconds("2:00")==120, "Shorts production offers only the three requested durations.");
+    Check(YouTubeFlowShortsProductionPolicy.IsExport(90.0,1080,1920,90) &&
+        !YouTubeFlowShortsProductionPolicy.IsExport(90.0,1920,1080,90) &&
+        !YouTubeFlowShortsProductionPolicy.IsExport(120.0,1080,1920,90), "Reject wrong aspect ratio and duration for Shorts exports.");
+    Check(YouTubeFlowShortsChannelReader.IsShortsUrl("https://studio.youtube.com/channel/UCabc123/videos/short", "UCabc123") &&
+        !YouTubeFlowShortsChannelReader.IsShortsUrl("https://studio.youtube.com/channel/UCabc123/videos/upload", "UCabc123") &&
+        !YouTubeFlowShortsChannelReader.IsShortsUrl("https://studio.youtube.com/channel/UCdifferent/videos/short", "UCabc123"), "Shorts scheduler must scan only Shorts in the expected channel.");
+    var shortMorning = new DateTimeOffset(2026,12,15,10,0,0,TimeSpan.FromHours(8));
+    var shortEvening = new DateTimeOffset(2026,12,15,20,0,0,TimeSpan.FromHours(8));
+    var shortNow = new DateTimeOffset(2026,12,15,6,0,0,TimeSpan.FromHours(8));
+    Check(YouTubeFlowShortsSchedulePolicy.NextSlot(shortNow,null)==shortMorning &&
+        YouTubeFlowShortsSchedulePolicy.NextSlot(shortNow,shortMorning)==shortEvening &&
+        YouTubeFlowShortsSchedulePolicy.NextSlot(shortNow,shortEvening)==shortMorning.AddDays(1),
+        "Shorts cadence is 10 AM and 8 PM Philippine time, not long-form slots.");
+    Check(ChatGptBrowserService.BuildShortsSchedulerThumbnailPrompt("Test Short")=="make me a shorts thumbnail for \"Test Short\"" &&
+        ChatGptBrowserService.IsShortsSchedulerThumbnailThread("https://chatgpt.com/c/6b209bc2-1314-83ec-8b58-966af0858d50") &&
+        !ChatGptBrowserService.IsShortsSchedulerThumbnailThread(ChatGptBrowserService.SchedulerThumbnailThread) &&
+        !ChatGptBrowserService.IsShortsSchedulerThumbnailThread("https://chatgpt.com/"),
+        "The Shorts thumbnail prompt and designated conversation are exact and separate.");
+
     Check(ChatGptBrowserService.BuildSchedulerThumbnailPrompt("The Underground Palace in Poland Carved Entirely From Salt") ==
         "make me a thumbnail for \"The Underground Palace in Poland Carved Entirely From Salt\"", "Scheduler thumbnail prompt must be exact.");
     Check(ChatGptBrowserService.IsSchedulerThumbnailThread("https://chatgpt.com/c/6b1f990d-7e78-83ec-a27e-c2f2d89f9e6e"), "Only the designated thumbnail conversation is permitted.");
