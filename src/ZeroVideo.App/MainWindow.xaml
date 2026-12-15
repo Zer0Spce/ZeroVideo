@@ -754,6 +754,246 @@
         </DockPanel>
       </TabItem>
 
+      <TabItem Header="Youtube Flow Shorts">
+        <DockPanel>
+          <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="4,7,4,4">
+            <Button Style="{StaticResource SecondaryButton}" Content="Stop"
+                    Command="{Binding StopJobCommand}" IsEnabled="{Binding JobRunning}"/>
+            <Button Style="{StaticResource SecondaryButton}" Content="Force Stop"
+                    Command="{Binding ForceStopJobCommand}" IsEnabled="{Binding JobRunning}"/>
+            <TextBlock Text="{Binding YouTubeFlowShortsStatus}" Foreground="{StaticResource Muted}"
+                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                       Margin="12,0,0,0" MaxWidth="750"/>
+          </StackPanel>
+          <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <Grid Margin="0,12,0,12">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="390"/>
+                <ColumnDefinition Width="16"/>
+                <ColumnDefinition Width="*"/>
+              </Grid.ColumnDefinitions>
+              <StackPanel Grid.Column="0">
+                <Border Style="{StaticResource CardBorder}">
+                  <StackPanel>
+                    <TextBlock Text="1. Idea Generator" FontSize="20" FontWeight="SemiBold" Margin="0,0,0,7"/>
+                    <TextBlock Text="Create video titles and hooks inside this tab. Or skip ideas and paste your own script."
+                               Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
+                    <Label Content="VIDEO NICHE" Margin="0,9,0,0"/>
+                    <TextBox Text="{Binding YouTubeFlowShortsNiche, UpdateSourceTrigger=PropertyChanged}"/>
+                    <Label Content="NUMBER OF IDEAS" Margin="0,9,0,0"/>
+                    <ComboBox Width="110" HorizontalAlignment="Left"
+                              ItemsSource="{Binding YouTubeFlowShortsIdeaCounts}"
+                              SelectedItem="{Binding YouTubeFlowShortsIdeaCount}"/>
+                    <CheckBox Content="Allow recycled ideas" IsChecked="{Binding Settings.AllowRecycledIdeas, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                              Margin="0,6,0,4" ToolTip="Shared across all idea generators. Off excludes historical topics; on permits older topics but still rejects repeats within a batch. Your preference is saved when generating or saving settings."/>
+                    <Button Style="{StaticResource SecondaryButton}" Content="View Shared Idea History" Command="{Binding ViewIdeaHistoryCommand}" HorizontalAlignment="Left" Margin="0,4,0,4"/>
+                    <Button Style="{StaticResource PrimaryButton}" Content="Generate Ideas"
+                            Command="{Binding GenerateYouTubeFlowShortsIdeasCommand}" HorizontalAlignment="Left"
+                            Margin="0,12,0,8"/>
+                    <DataGrid ItemsSource="{Binding YouTubeFlowShortsIdeas}"
+                              SelectedItem="{Binding YouTubeFlowShortsSelectedIdea, Mode=TwoWay}"
+                              IsReadOnly="True" AutoGenerateColumns="False"
+                              Height="315" HeadersVisibility="Column"
+                              CanUserAddRows="False" RowHeaderWidth="0">
+                      <DataGrid.Columns>
+                        <DataGridTextColumn Header="Video title" Binding="{Binding Title}" Width="2*"/>
+                        <DataGridTextColumn Header="Hook" Binding="{Binding Hook}" Width="3*"/>
+                      </DataGrid.Columns>
+                    </DataGrid>
+                    <Button Content="Use Selected Idea" Style="{StaticResource SecondaryButton}"
+                            Command="{Binding UseYouTubeFlowShortsIdeaCommand}" IsEnabled="{Binding YouTubeFlowShortsManualInputEnabled}"
+                            HorizontalAlignment="Left" Margin="0,10,0,0"/>
+                  </StackPanel>
+                </Border>
+                <Border Style="{StaticResource CardBorder}" Margin="0,14,0,0">
+                  <StackPanel>
+                    <TextBlock Text="Documentary Media Sources" FontSize="17" FontWeight="SemiBold"/>
+                    <TextBlock Text="Choose which sources ZeroVideo can use. Move a source UP to make it a higher priority for each script scene. Choices and order are saved automatically."
+                               Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,5,0,8"/>
+                    <ItemsControl ItemsSource="{Binding YouTubeFlowShortsMediaSources}">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                          <Border BorderBrush="{StaticResource Muted}" BorderThickness="0,0,0,0"
+                                  Margin="0,4,0,4" Padding="2">
+                            <DockPanel LastChildFill="True">
+                              <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+                                <Button Content="↑" ToolTip="Move this media source higher"
+                                        Style="{StaticResource SecondaryButton}" Width="32"
+                                        Margin="3,0,2,0"
+                                        Command="{Binding DataContext.MoveYouTubeFlowShortsSourceUpCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                        CommandParameter="{Binding}"/>
+                                <Button Content="↓" ToolTip="Move this media source lower"
+                                        Style="{StaticResource SecondaryButton}" Width="32"
+                                        Command="{Binding DataContext.MoveYouTubeFlowShortsSourceDownCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                        CommandParameter="{Binding}"/>
+                              </StackPanel>
+                              <StackPanel Margin="0,0,4,0">
+                                <CheckBox IsChecked="{Binding IsEnabled, Mode=TwoWay}"
+                                          Content="{Binding Name}" FontWeight="SemiBold"/>
+                                <TextBlock Text="{Binding Description}"
+                                           Foreground="{StaticResource Muted}" FontSize="11"
+                                           TextWrapping="Wrap" Margin="23,2,0,0"/>
+                              </StackPanel>
+                            </DockPanel>
+                          </Border>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <Label Content="LOCAL AI MODEL (when enabled)" Margin="0,8,0,0"/>
+                    <ComboBox ItemsSource="{Binding LocalImageModelChoices}"
+                              SelectedItem="{Binding Settings.LocalImageCheckpointFile, Mode=TwoWay}" Margin="0,0,0,5"/>
+                    <Label Content="LOCAL AI VISUAL STYLE" Margin="0,8,0,0"/>
+                    <ComboBox ItemsSource="{Binding YouTubeFlowShortsLocalImageStyles}"
+                              SelectedItem="{Binding Settings.YouTubeFlowShortsLocalImageStyle, Mode=TwoWay}" Margin="0,0,0,5"/>
+                    <TextBlock Text="Cinematic Realistic is the default. Choose a different style to regenerate local images; existing cached images are retained."
+                               Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,5"/>
+                    <TextBlock Text="{Binding LocalImageAvailability}" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,4"/>
+                    <TextBlock Text="Uses the model and resolution configured in Local Images. Install models there first. Local AI is optional, runs offline after setup, and follows source priority. Move it to the top for local-first illustrations. Qwen Turbo is research/evaluation only."
+                               Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,7"/>
+                    <TextBlock Text="{Binding YouTubeFlowShortsSourceStatus}"
+                               Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,8,0,7"/>
+                    <TextBlock Text="Cartoon episode screencap sites are not royalty-free sources. Enabling them creates a review list, not automatic scraping; only explicitly rights-reviewed screenshots you import are used."
+                               Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,3,0,7"/>
+                    <Button Content="Open Approved Screencaps Folder"
+                            Command="{Binding OpenYouTubeFlowShortsScreencapFolderCommand}"
+                            Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left"
+                            Margin="0,0,0,12"/>
+                    <Label Content="PIXABAY API KEY (optional fallback)"/>
+                    <PasswordBox x:Name="ShortsPixabayKeyInput" PasswordChanged="OnShortsPixabayKeyChanged"/>
+                    <Button Content="Save Pixabay Key" Command="{Binding SaveYouTubeFlowShortsSettingsCommand}"
+                            Style="{StaticResource SecondaryButton}" Margin="0,10,0,0"
+                            HorizontalAlignment="Left"/>
+                    <TextBlock Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,9,0,0"
+                               Text="Enabled sources are tried in the displayed priority order for each narration scene. Pixabay matches both the video topic and spoken scene; it rejects unrelated generic footage and chroma screens. Wikimedia rights and attribution are checked per file; original ChatGPT images and local narration cards rescue uncovered scenes."/>
+                    <TextBlock Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,6,0,0">
+                      Pixabay Content License applies. Avoid using generic B-roll as purported real-event footage.
+                    </TextBlock>
+                  </StackPanel>
+                </Border>
+              </StackPanel>
+              <StackPanel Grid.Column="2">
+                <Border Style="{StaticResource CardBorder}" Margin="0,0,0,14">
+                  <StackPanel>
+                    <TextBlock Text="Video Queue — One Click" FontSize="20" FontWeight="SemiBold" Margin="0,0,0,7"/>
+                    <TextBlock Text="Paste one title per line. Uses the existing duration, voice, media sources, captions, music and render settings. Finishes each video before starting the next; numbered folders preserve the pasted order. Clipchamp may require one initial voice confirmation."
+                               Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
+                    <TextBox Text="{Binding YouTubeFlowShortsQueueTitles, UpdateSourceTrigger=PropertyChanged}"
+                             AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
+                             MinHeight="110" MaxHeight="260" Margin="0,8,0,8"/>
+                    <Button Content="Start Video Queue" Style="{StaticResource PrimaryButton}"
+                            Command="{Binding StartYouTubeFlowShortsQueueCommand}" HorizontalAlignment="Left" Margin="0,0,0,6"/>
+                    <TextBlock Text="{Binding YouTubeFlowShortsQueueStatus}" Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
+                    <ListBox ItemsSource="{Binding YouTubeFlowShortsQueueResults}" MaxHeight="220" Margin="0,6,0,0">
+                      <ListBox.ItemTemplate>
+                        <DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap"/></DataTemplate>
+                      </ListBox.ItemTemplate>
+                    </ListBox>
+                  </StackPanel>
+                </Border>
+                <Border Style="{StaticResource CardBorder}">
+                  <StackPanel>
+                    <TextBlock Text="2. Script Generator / Editor" FontSize="20"
+                               FontWeight="SemiBold" Margin="0,0,0,7"/>
+                    <Label Content="VIDEO TITLE"/>
+                    <TextBox Text="{Binding YouTubeFlowShortsTitle, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding YouTubeFlowShortsManualInputEnabled}"/>
+                    <WrapPanel Margin="0,10,0,0">
+                      <StackPanel Margin="0,0,16,0">
+                        <Label Content="TARGET DURATION"/>
+                        <ComboBox Width="115" ItemsSource="{Binding YouTubeFlowShortsDurations}"
+                                  SelectedItem="{Binding YouTubeFlowShortsMinutes}" IsEnabled="{Binding YouTubeFlowShortsManualInputEnabled}"/>
+                      </StackPanel>
+                      <StackPanel>
+                        <Label Content="OUTPUT RATIO"/>
+                        <ComboBox Width="135" ItemsSource="{Binding YouTubeFlowShortsAspectRatios}"
+                                  SelectedItem="{Binding YouTubeFlowShortsRatio, Mode=OneWay}" IsEnabled="False"/>
+                      </StackPanel>
+                    </WrapPanel>
+                    <Button Content="Generate Script" Style="{StaticResource PrimaryButton}"
+                            Command="{Binding GenerateYouTubeFlowShortsScriptCommand}"
+                            HorizontalAlignment="Left" Margin="0,12,0,10"/>
+                    <TextBlock Text="Paste or edit your narration script below. Generated scripts remain editable."
+                               Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,6"/>
+                    <TextBox Text="{Binding YouTubeFlowShortsScript, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding YouTubeFlowShortsManualInputEnabled}"
+                             AcceptsReturn="True" TextWrapping="Wrap"
+                             VerticalScrollBarVisibility="Auto"
+                             MinHeight="260" MaxHeight="430"/>
+                  </StackPanel>
+                </Border>
+                <Border Style="{StaticResource CardBorder}" Margin="0,14,0,0">
+                  <StackPanel>
+                    <TextBlock Text="3. Voiceover + Video + Photos + FFmpeg" FontSize="20"
+                               FontWeight="SemiBold" Margin="0,0,0,7"/>
+                    <TextBlock Text="Default priority: YouTube clips with source credits, Pixabay stock, ChatGPT illustrations, then Wikimedia videos and photos. Optional Local AI images can be enabled and reordered. Relevant metadata-matched YouTube sections are downloaded with yt-dlp; original audio is muted."
+                               Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
+                    <Label Content="VOICE ENGINE" Margin="0,12,0,0"/>
+                    <ComboBox Width="210" HorizontalAlignment="Left"
+                              ItemsSource="{Binding TextToSpeechEngines}"
+                              SelectedItem="{Binding Settings.TextToSpeechEngine, Mode=TwoWay}"/>
+                    <TextBlock Text="{Binding ActiveNarrationVoiceName}" Foreground="{StaticResource Muted}"
+                               Margin="0,6,0,2"/>
+                    <Label Content="SAVED LOCAL VOICE (optional)" Margin="0,8,0,0"/>
+                    <WrapPanel>
+                      <ComboBox Width="205" ItemsSource="{Binding OmniVoiceProfiles}"
+                                DisplayMemberPath="Name"
+                                SelectedItem="{Binding SelectedOmniProfile, Mode=TwoWay}"
+                                Margin="0,0,10,0"/>
+                      <Button Content="Use Local Voice" Command="{Binding UseOmniProfileCommand}"
+                              Style="{StaticResource SecondaryButton}"/>
+                    </WrapPanel>
+                    <TextBlock Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,5,0,6"
+                               Text="Existing Clipchamp voice selection happens during Create Video. Local OmniVoice requires a previously imported profile and is non-commercial/evaluation-only."/>
+                    <Separator Margin="0,12,0,8"/>
+                    <TextBlock Text="Captions &amp; Audio" FontSize="17" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                    <CheckBox Content="Burn synchronized captions into MP4 (recommended)"
+                              IsChecked="{Binding Settings.YouTubeFlowShortsBurnCaptions, Mode=TwoWay}" Margin="0,4,0,4"
+                              ToolTip="Same bold white, outlined, pause-aware captions as Long Form Automation. Adds a video encoding pass."/>
+                    <CheckBox Content="Export .SRT captions (optional sidecar)"
+                              IsChecked="{Binding Settings.YouTubeFlowShortsExportSrt, Mode=TwoWay}" Margin="0,4,0,4"/>
+                    <TextBlock Text="Larger full-phrase captions follow measured TTS sections and detected voice pauses where available. Timing within sections is approximate. Portrait 9:16 output only."
+                               Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,3,0,9"/>
+                    <CheckBox Content="Enable custom background music"
+                              IsChecked="{Binding Settings.YouTubeFlowShortsAddMusic, Mode=TwoWay}" Margin="0,4,0,4"/>
+                    <TextBox Text="{Binding Settings.YouTubeFlowShortsMusicPath, UpdateSourceTrigger=PropertyChanged}" Margin="0,4,0,4"/>
+                    <WrapPanel>
+                      <Button Content="Browse Music" Style="{StaticResource SecondaryButton}"
+                              Command="{Binding BrowseYouTubeFlowShortsMusicCommand}" Margin="0,0,10,0"/>
+                      <StackPanel>
+                        <Label Content="MUSIC VOLUME (dB)"/>
+                        <ComboBox Width="100" ItemsSource="{Binding MusicLevelsDb}"
+                                  SelectedItem="{Binding Settings.YouTubeFlowShortsMusicDb, Mode=TwoWay}"/>
+                      </StackPanel>
+                    </WrapPanel>
+                    <TextBlock Text="Music loops under the narration; -20 dB is the default. Turn Music off to retain the file choice without mixing it."
+                               Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,5,0,8"/>
+                    <CheckBox Content="SFX hook — short opening sound (optional)"
+                              IsChecked="{Binding Settings.YouTubeFlowShortsSfxHook, Mode=TwoWay}" Margin="0,4,0,4"
+                              ToolTip="A quiet, synthesized 0.7-second rising tone at the beginning. No external sound download or added video time."/>
+                    <Button Content="Save Output Settings" Style="{StaticResource SecondaryButton}"
+                            Command="{Binding SaveYouTubeFlowShortsSettingsCommand}" HorizontalAlignment="Left" Margin="0,7,0,4"/>
+                    <WrapPanel Margin="0,10,0,0">
+                      <Button Content="Create Video" Style="{StaticResource PrimaryButton}"
+                              Command="{Binding BuildYouTubeFlowShortsCommand}"
+                              Margin="0,0,10,0"/>
+                      <Button Content="Continue TTS" Style="{StaticResource SecondaryButton}"
+                              Command="{Binding ContinueTtsCommand}"
+                              IsEnabled="{Binding WaitingForTtsContinue}"
+                              Margin="0,0,10,0"/>
+                      <Button Content="Open Output Folder" Style="{StaticResource SecondaryButton}"
+                              Command="{Binding OpenYouTubeFlowShortsOutputCommand}"/>
+                    </WrapPanel>
+                    <TextBlock Text="{Binding YouTubeFlowShortsStatus}" Foreground="{StaticResource Muted}"
+                               TextWrapping="Wrap" Margin="0,12,0,5"/>
+                    <TextBox Text="{Binding YouTubeFlowShortsOutput, Mode=OneWay}" IsReadOnly="True"
+                             Margin="0,3,0,0"/>
+                  </StackPanel>
+                </Border>
+                
+              </StackPanel>
+            </Grid>
+          </ScrollViewer>
+        </DockPanel>
+      </TabItem>
+
       <TabItem Header="YouTube SEO Pack">
         <ScrollViewer VerticalScrollBarVisibility="Auto">
           <StackPanel Margin="0,12,0,12">
@@ -2521,6 +2761,91 @@
                                 CommandParameter="{Binding}" ToolTip="Choose a custom thumbnail"
                                 Style="{StaticResource SecondaryButton}" Padding="3">
                           <Grid Height="100" Width="170" ClipToBounds="True">
+                            <TextBlock Text="Choose thumbnail" TextWrapping="Wrap" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            <Image Source="{Binding ThumbnailPreview}" Stretch="Uniform"/>
+                          </Grid>
+                        </Button>
+                        <TextBlock Text="Click to replace thumbnail" FontSize="11" Foreground="{StaticResource Muted}" TextWrapping="Wrap" HorizontalAlignment="Center" Margin="0,4,0,0"/>
+                      </StackPanel>
+                      <StackPanel Grid.Column="2">
+                        <TextBlock Text="{Binding Title}" TextWrapping="Wrap" FontSize="16" FontWeight="SemiBold"/>
+                        <TextBlock Text="{Binding Status}" FontWeight="SemiBold" Margin="0,4,0,0"/>
+                        <TextBlock Text="{Binding SlotDisplay}" Foreground="{StaticResource Muted}" Margin="0,2,0,5"/>
+                        <TextBlock Text="{Binding SeoSummary}" TextWrapping="Wrap"/>
+                        <Expander Header="View SEO description, tags and hashtags" Margin="0,6,0,0">
+                          <TextBox Text="{Binding SeoDetails, Mode=OneWay}" IsReadOnly="True" AcceptsReturn="True"
+                                   TextWrapping="Wrap" MaxHeight="240" VerticalScrollBarVisibility="Auto"/>
+                        </Expander>
+                        <TextBlock Text="{Binding VideoPath}" FontSize="10" Foreground="{StaticResource Muted}" TextTrimming="CharacterEllipsis" Margin="0,5,0,0"/>
+                      </StackPanel>
+                    </Grid>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+        </DockPanel>
+      </TabItem>
+
+      <TabItem Header="YouTube Shorts Scheduler">
+        <DockPanel Margin="0,12,0,0">
+          <Border DockPanel.Dock="Top" Style="{StaticResource CardBorder}" Margin="0,0,0,10">
+            <StackPanel>
+              <TextBlock Text="YouTube Shorts Scheduler" FontSize="23" FontWeight="SemiBold"/>
+              <TextBlock Text="Completed YouTube Flow Shorts exports • 10:00 AM and 8:00 PM daily (Philippine time) • starts after the latest scheduled upload on the signed-in channel."
+                         TextWrapping="Wrap" Foreground="{StaticResource Muted}" Margin="0,4,0,10"/>
+              <TextBlock Text="{Binding ShortsFlowSchedulerChannel}" TextWrapping="Wrap" Margin="0,0,0,5"/>
+              <TextBlock Text="{Binding ShortsFlowSchedulerStatus}" TextWrapping="Wrap" Foreground="{StaticResource Muted}" Margin="0,0,0,9"/>
+              <StackPanel IsEnabled="{Binding ShortsFlowSchedulerEditable}">
+                <WrapPanel Margin="0,0,0,5">
+                  <CheckBox Content="Select all videos" IsChecked="{Binding AllShortsFlowSchedulerChecked, Mode=TwoWay}" VerticalAlignment="Center" Margin="0,0,15,0"/>
+                  <Button Content="Refresh videos" Style="{StaticResource SecondaryButton}" Command="{Binding RefreshShortsFlowSchedulerCommand}"/>
+                  <Button Content="Read channel schedule" Style="{StaticResource SecondaryButton}" Command="{Binding ReadShortsFlowChannelCommand}"/>
+                </WrapPanel>
+                <Expander Header="Optional: authenticated schedule read (only if Studio cannot read exact dates)" Margin="0,4,0,0">
+                  <StackPanel Margin="0,4,0,4">
+                    <TextBlock Text="Optional YouTube OAuth access token with youtube.readonly or broader read permission for this channel. Session-only; leave blank for the standard signed-in browser. Uploads always use Studio." TextWrapping="Wrap" Foreground="{StaticResource Muted}"/>
+                    <PasswordBox PasswordChanged="OnShortsFlowSchedulerReadTokenChanged" Margin="0,4,0,0"/>
+                  </StackPanel>
+                </Expander>
+                <CheckBox Content="I confirm these selected videos are not made for kids and I have the rights to publish them."
+                          IsChecked="{Binding ShortsFlowSchedulerAudienceConfirmed, Mode=TwoWay}" Margin="0,8,0,0"/>
+              </StackPanel>
+            </StackPanel>
+          </Border>
+          <Border DockPanel.Dock="Bottom" Style="{StaticResource CardBorder}" Margin="0,10,0,0">
+            <StackPanel>
+              <WrapPanel IsEnabled="{Binding ShortsFlowSchedulerEditable}">
+                <Button Content="Start Scheduling" Command="{Binding StartShortsFlowSchedulingCommand}" Style="{StaticResource PrimaryButton}"/>
+                <Button Content="Check All" Command="{Binding CheckShortsFlowSchedulerCommand}" Style="{StaticResource SecondaryButton}"/>
+                <Button Content="Clear Checks" Command="{Binding ClearShortsFlowSchedulerCommand}" Style="{StaticResource SecondaryButton}"/>
+                <Button Content="Delete Checked" Command="{Binding DeleteCheckedShortsFlowSchedulerCommand}" Style="{StaticResource SecondaryButton}"/>
+                <Button Content="Write SEO" Command="{Binding WriteShortsFlowSeoCommand}" Style="{StaticResource SecondaryButton}"/>
+                <Button Content="Retry SEO" Command="{Binding RetryShortsFlowSeoCommand}" Style="{StaticResource SecondaryButton}"/>
+                <Button Content="Add Thumbnails" Command="{Binding AddShortsFlowThumbnailsCommand}" Style="{StaticResource SecondaryButton}"/>
+              </WrapPanel>
+              <Button Content="Stop" Style="{StaticResource SecondaryButton}" Command="{Binding StopJobCommand}" HorizontalAlignment="Left" Margin="0,5,0,0"/>
+              <TextBlock Text="Write SEO fills missing packs for checked videos; Retry SEO regenerates all checked packs. Each SEO batch uses one ChatGPT conversation. Add Thumbnails generates images for all checked videos in your designated thumbnail conversation only. Click a thumbnail to choose a PNG or JPG manually. No local file-size cap; YouTube may enforce its own upload limits. All items remain selectable after upload attempts. Delete Checked removes entries from this list only; original files and Studio uploads are retained." TextWrapping="Wrap" Foreground="{StaticResource Muted}" Margin="0,5,0,0"/>
+            </StackPanel>
+          </Border>
+          <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <ItemsControl ItemsSource="{Binding ShortsFlowSchedulerItems}" IsEnabled="{Binding ShortsFlowSchedulerEditable}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Border Style="{StaticResource CardBorder}" Margin="0,0,0,8">
+                    <Grid>
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="36"/>
+                        <ColumnDefinition Width="196"/>
+                        <ColumnDefinition Width="*"/>
+                      </Grid.ColumnDefinitions>
+                      <CheckBox Grid.Column="0" IsChecked="{Binding IsChecked, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                VerticalAlignment="Center"/>
+                      <StackPanel Grid.Column="1" Margin="0,0,12,0">
+                        <Button Command="{Binding DataContext.ChooseShortsFlowThumbnailCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                CommandParameter="{Binding}" ToolTip="Choose a custom thumbnail"
+                                Style="{StaticResource SecondaryButton}" Padding="3">
+                          <Grid Height="170" Width="96" ClipToBounds="True">
                             <TextBlock Text="Choose thumbnail" TextWrapping="Wrap" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                             <Image Source="{Binding ThumbnailPreview}" Stretch="Uniform"/>
                           </Grid>

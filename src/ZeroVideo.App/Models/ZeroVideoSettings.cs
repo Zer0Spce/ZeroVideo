@@ -92,6 +92,15 @@ public sealed class ZeroVideoSettings : INotifyPropertyChanged
     public double YouTubeFlowMusicDb { get; set; } = -20;
     public bool YouTubeFlowSfxHook { get; set; }
 
+    // Independent Shorts production settings. Existing Flow defaults remain untouched.
+    public string YouTubeFlowShortsLocalImageStyle { get; set; } = "Cinematic Realistic";
+    public bool YouTubeFlowShortsExportSrt { get; set; } = true;
+    public bool YouTubeFlowShortsBurnCaptions { get; set; } = true;
+    public bool YouTubeFlowShortsAddMusic { get; set; }
+    public string YouTubeFlowShortsMusicPath { get; set; } = "";
+    public double YouTubeFlowShortsMusicDb { get; set; } = -20;
+    public bool YouTubeFlowShortsSfxHook { get; set; }
+
     public string BackgroundMusicPath { get; set; } = "";
     public double BackgroundMusicDb { get; set; } = 0;
 
