@@ -110,6 +110,18 @@ public sealed partial class MainViewModel
     public string FlowSchedulerChannel { get => _flowSchedulerChannel; private set => Set(ref _flowSchedulerChannel, value); }
     private bool _flowSchedulerBusy;
     public bool FlowSchedulerEditable => !_flowSchedulerBusy;
+    public IReadOnlyList<string> SchedulerChannelOptions { get; } = new[] { "Uncharted History", "Everyday Secrets" };
+    private string _flowSchedulerSelectedChannel = "Uncharted History";
+    public string FlowSchedulerSelectedChannel
+    {
+        get => _flowSchedulerSelectedChannel;
+        set
+        {
+            if (_flowSchedulerBusy || JobRunning || !SchedulerChannelOptions.Contains(value)) return;
+            Set(ref _flowSchedulerSelectedChannel, value);
+        }
+    }
+
     public string FlowSchedulerReadToken { private get; set; } = "";
     private bool _flowSchedulerAudienceConfirmed;
     public bool FlowSchedulerAudienceConfirmed { get => _flowSchedulerAudienceConfirmed; set => Set(ref _flowSchedulerAudienceConfirmed, value); }
@@ -405,6 +417,7 @@ public sealed partial class MainViewModel
 
     private async Task AddFlowThumbnailsAsync()
     {
+        var everydaySecrets = FlowSchedulerSelectedChannel == "Everyday Secrets";
         var items = FlowSchedulerItems.Where(i => i.IsChecked).ToArray();
         if (items.Length == 0) { FlowSchedulerStatus = "Check the videos that need thumbnails."; return; }
         var completed = 0;
@@ -418,11 +431,11 @@ public sealed partial class MainViewModel
             // Generate from the original YouTube Flow video title, not the
             // rewritten SEO title. Do not modify the user's previous image
             // until a new full-resolution thumbnail has been saved.
-            await _chat.GenerateSchedulerThumbnailAsync(item.Title, Settings, destination, message =>
+            await _chat.GenerateChannelSchedulerThumbnailAsync(item.Title, Settings, destination, message =>
             {
                 Log(message);
                 FlowSchedulerStatus = $"Thumbnail {completed + 1}/{items.Length}: {message}";
-            }, _cts.Token, recoverUnassigned: item.ThumbnailPreview is null);
+            }, _cts.Token, recoverUnassigned: item.ThumbnailPreview is null, everydaySecrets: everydaySecrets, shorts: false);
             FlowSchedulerStatus = $"Thumbnail {completed + 1}/{items.Length}: downloaded; assigning to {item.Title}.";
             var test = new FlowSchedulerItem();
             test.SetThumbnail(destination);
