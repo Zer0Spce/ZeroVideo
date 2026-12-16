@@ -2712,6 +2712,13 @@
               <TextBlock Text="{Binding FlowSchedulerChannel}" TextWrapping="Wrap" Margin="0,0,0,5"/>
               <TextBlock Text="{Binding FlowSchedulerStatus}" TextWrapping="Wrap" Foreground="{StaticResource Muted}" Margin="0,0,0,9"/>
               <StackPanel IsEnabled="{Binding FlowSchedulerEditable}">
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                  <TextBlock Text="Channel" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                  <ComboBox Width="200" ItemsSource="{Binding SchedulerChannelOptions}"
+                            SelectedItem="{Binding FlowSchedulerSelectedChannel, Mode=TwoWay}"
+                            ToolTip="Select the thumbnail conversation. Switch to the matching YouTube Studio channel before scheduling."/>
+                  <TextBlock Text="Thumbnail routing only; uploads use signed-in YouTube Studio." VerticalAlignment="Center" Margin="10,0,0,0" Foreground="{StaticResource Muted}"/>
+                </StackPanel>
                 <WrapPanel Margin="0,0,0,5">
                   <CheckBox Content="Select all videos" IsChecked="{Binding AllFlowSchedulerChecked, Mode=TwoWay}" VerticalAlignment="Center" Margin="0,0,15,0"/>
                   <Button Content="Refresh videos" Style="{StaticResource SecondaryButton}" Command="{Binding RefreshFlowSchedulerCommand}"/>
@@ -2797,6 +2804,13 @@
               <TextBlock Text="{Binding ShortsFlowSchedulerChannel}" TextWrapping="Wrap" Margin="0,0,0,5"/>
               <TextBlock Text="{Binding ShortsFlowSchedulerStatus}" TextWrapping="Wrap" Foreground="{StaticResource Muted}" Margin="0,0,0,9"/>
               <StackPanel IsEnabled="{Binding ShortsFlowSchedulerEditable}">
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                  <TextBlock Text="Channel" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                  <ComboBox Width="200" ItemsSource="{Binding SchedulerChannelOptions}"
+                            SelectedItem="{Binding ShortsFlowSchedulerSelectedChannel, Mode=TwoWay}"
+                            ToolTip="Select the thumbnail conversation. Switch to the matching YouTube Studio channel before scheduling."/>
+                  <TextBlock Text="Thumbnail routing only; uploads use signed-in YouTube Studio." VerticalAlignment="Center" Margin="10,0,0,0" Foreground="{StaticResource Muted}"/>
+                </StackPanel>
                 <WrapPanel Margin="0,0,0,5">
                   <CheckBox Content="Select all videos" IsChecked="{Binding AllShortsFlowSchedulerChecked, Mode=TwoWay}" VerticalAlignment="Center" Margin="0,0,15,0"/>
                   <Button Content="Refresh videos" Style="{StaticResource SecondaryButton}" Command="{Binding RefreshShortsFlowSchedulerCommand}"/>
