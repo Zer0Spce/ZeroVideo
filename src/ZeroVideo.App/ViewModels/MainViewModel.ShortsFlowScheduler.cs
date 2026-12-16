@@ -134,6 +134,17 @@ public sealed partial class MainViewModel
     public string ShortsFlowSchedulerChannel { get => _shortsFlowSchedulerChannel; private set => Set(ref _shortsFlowSchedulerChannel, value); }
     private bool _shortsFlowSchedulerBusy;
     public bool ShortsFlowSchedulerEditable => !_shortsFlowSchedulerBusy;
+    private string _shortsFlowSchedulerSelectedChannel = "Uncharted History";
+    public string ShortsFlowSchedulerSelectedChannel
+    {
+        get => _shortsFlowSchedulerSelectedChannel;
+        set
+        {
+            if (_shortsFlowSchedulerBusy || JobRunning || !SchedulerChannelOptions.Contains(value)) return;
+            Set(ref _shortsFlowSchedulerSelectedChannel, value);
+        }
+    }
+
     public string ShortsFlowSchedulerReadToken { private get; set; } = "";
     private bool _shortsFlowSchedulerAudienceConfirmed;
     public bool ShortsFlowSchedulerAudienceConfirmed { get => _shortsFlowSchedulerAudienceConfirmed; set => Set(ref _shortsFlowSchedulerAudienceConfirmed, value); }
@@ -437,6 +448,7 @@ public sealed partial class MainViewModel
 
     private async Task AddShortsFlowThumbnailsAsync()
     {
+        var everydaySecrets = ShortsFlowSchedulerSelectedChannel == "Everyday Secrets";
         var items = ShortsFlowSchedulerItems.Where(i => i.IsChecked).ToArray();
         if (items.Length == 0) { ShortsFlowSchedulerStatus = "Check the videos that need thumbnails."; return; }
         var completed = 0;
@@ -450,11 +462,11 @@ public sealed partial class MainViewModel
             // Generate from the original YouTube Flow Shorts video title, not the
             // rewritten SEO title. Do not modify the user's previous image
             // until a new full-resolution thumbnail has been saved.
-            await _chat.GenerateShortsSchedulerThumbnailAsync(item.Title, Settings, destination, message =>
+            await _chat.GenerateChannelSchedulerThumbnailAsync(item.Title, Settings, destination, message =>
             {
                 Log(message);
                 ShortsFlowSchedulerStatus = $"Thumbnail {completed + 1}/{items.Length}: {message}";
-            }, _cts.Token, recoverUnassigned: item.ThumbnailPreview is null);
+            }, _cts.Token, recoverUnassigned: item.ThumbnailPreview is null, everydaySecrets: everydaySecrets, shorts: true);
             ShortsFlowSchedulerStatus = $"Thumbnail {completed + 1}/{items.Length}: downloaded; assigning to {item.Title}.";
             var fitted = Path.ChangeExtension(destination, ".portrait.png");
             ShortsFlowSchedulerItem.PreparePortraitThumbnail(destination, fitted);
