@@ -34,6 +34,7 @@ public partial class MainWindow : Window
             await _vm.InitializeAsync();
             SetupTabVisibility();
             PixabayKeyInput.Password = _vm.Settings.PixabayApiKey ?? "";
+            ShortsPixabayKeyInput.Password = _vm.Settings.PixabayApiKey ?? "";
 
             // CI tests the exact published EXE, not only a successful build.
             var marker = Environment.GetEnvironmentVariable("ZEROVIDEO_STARTUP_SMOKE_MARKER");
@@ -78,12 +79,25 @@ public partial class MainWindow : Window
             _vm.FlowSchedulerReadToken = box.Password;
     }
 
+    private void OnShortsPixabayKeyChanged(object sender, RoutedEventArgs e)
+    {
+        if (sender is PasswordBox box) _vm.Settings.PixabayApiKey = box.Password;
+    }
+
+    private void OnShortsFlowSchedulerReadTokenChanged(object sender, RoutedEventArgs e)
+    {
+        if (sender is PasswordBox box) _vm.ShortsFlowSchedulerReadToken = box.Password;
+    }
+
     private void OnMainTabSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (ReferenceEquals(sender, e.Source) && IsLoaded &&
             MainTabs.SelectedItem is TabItem selected &&
             string.Equals(selected.Header?.ToString(), "YouTube Scheduler", StringComparison.Ordinal))
             _vm.RefreshFlowScheduler();
+        else if (ReferenceEquals(sender, e.Source) && IsLoaded && MainTabs.SelectedItem is TabItem shorts &&
+            string.Equals(shorts.Header?.ToString(), "YouTube Shorts Scheduler", StringComparison.Ordinal))
+            _vm.RefreshShortsFlowScheduler();
     }
 
     private void SetupTabVisibility()

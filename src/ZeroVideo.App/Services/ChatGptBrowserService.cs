@@ -148,6 +148,274 @@ public sealed class ChatGptBrowserService(BrowserSession browser, AutomationProf
             : "No generated image could be located after the exact thumbnail prompt. No other conversation was used.");
     }
 
+    public const string EverydaySecretsThumbnailThread = "https://chatgpt.com/c/6b2200a4-4a20-83ec-925d-583cd898bdcf";
+
+    public static bool IsEverydaySecretsThumbnailThread(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
+        uri.Scheme == Uri.UriSchemeHttps &&
+        string.Equals(uri.Host, "chatgpt.com", StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(uri.AbsolutePath.TrimEnd('/'), "/c/6b2200a4-4a20-83ec-925d-583cd898bdcf", StringComparison.Ordinal);
+
+    private static void RequireEverydaySecretsThumbnailThread(IPage page)
+    {
+        if (page.IsClosed || !IsEverydaySecretsThumbnailThread(page.Url))
+            throw new InvalidOperationException("The Everyday Secrets thumbnail conversation is unavailable or changed. No other chat will be used.");
+    }
+
+    public Task<string> GenerateChannelSchedulerThumbnailAsync(
+        string title, ZeroVideoSettings settings, string destination, Action<string>? log, CancellationToken ct,
+        bool recoverUnassigned, bool everydaySecrets, bool shorts) =>
+        everydaySecrets
+            ? GenerateEverydaySecretsThumbnailAsync(title, settings, destination, log, ct, recoverUnassigned, shorts)
+            : shorts
+                ? GenerateShortsSchedulerThumbnailAsync(title, settings, destination, log, ct, recoverUnassigned)
+                : GenerateSchedulerThumbnailAsync(title, settings, destination, log, ct, recoverUnassigned);
+
+    public async Task<string> GenerateEverydaySecretsThumbnailAsync(
+        string title, ZeroVideoSettings settings, string destination, Action<string>? log, CancellationToken ct,
+        bool recoverUnassigned, bool shorts)
+    {
+        var prompt = shorts ? BuildShortsSchedulerThumbnailPrompt(title) : BuildSchedulerThumbnailPrompt(title);
+        await browser.EnsureStartedAsync(settings);
+        var page = browser.Context.Pages.FirstOrDefault(p => !p.IsClosed && IsEverydaySecretsThumbnailThread(p.Url));
+        if (page is null)
+        {
+            page = await browser.Context.NewPageAsync();
+            await page.GotoAsync(EverydaySecretsThumbnailThread, new() { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = 120000 });
+        }
+        RequireEverydaySecretsThumbnailThread(page);
+        await page.BringToFrontAsync();
+        var profile = await profiles.LoadAsync(settings.AutomationProfilePath);
+        await ChatGptComposer.WaitForTextIdleAsync(page, profile.ChatGpt.PromptInputs, profile.ChatGpt.StopButtons, log, ct);
+        RequireEverydaySecretsThumbnailThread(page);
+
+        var users = page.Locator("[data-message-author-role='user']");
+        var baselineCount = await users.CountAsync();
+        var baselineIds = await users.EvaluateAllAsync<string[]>(
+            "els => els.map(e=>e.getAttribute('data-message-id')||e.closest('[data-message-id]')?.getAttribute('data-message-id')||'').filter(Boolean)");
+        var oldIds = baselineIds.ToHashSet(StringComparer.Ordinal);
+        var assistantBaseline = await ChatGptImageResponseGuard.AssistantTurnCountAsync(page);
+        var oldImageSources = (await page.Locator("img").EvaluateAllAsync<string[]>(
+            "els => [...new Set(els.flatMap(e=>[e.currentSrc,e.src]).filter(Boolean))]")).ToHashSet(StringComparer.Ordinal);
+
+        // If a previous run generated the exact latest requested thumbnail
+        // but failed to save it, recover it instead of paying for a new image.
+        // Replacement of an already assigned thumbnail still generates anew.
+        var recovery = recoverUnassigned
+            ? await FindSchedulerThumbnailCandidateAsync(page, prompt, baselineCount, oldIds, true)
+            : null;
+        var recovering = recovery is not null;
+        if (recovering)
+            log?.Invoke("Scheduler thumbnail: recovering the completed image from the latest matching prompt.");
+        else
+            await SendSchedulerThumbnailPromptAsync(page, prompt, profile.ChatGpt.PromptInputs,
+                profile.ChatGpt.SendButtons, profile.ChatGpt.StopButtons, baselineCount, oldIds,
+                () => RequireEverydaySecretsThumbnailThread(page), log, ct);
+
+        var deadline = DateTime.UtcNow.AddMinutes(10);
+        string? lastSource = null;
+        var stable = 0;
+        var sawImage = false;
+        var saveAttempts = 0;
+        var reportedWaiting = false;
+        while (DateTime.UtcNow < deadline)
+        {
+            ct.ThrowIfCancellationRequested();
+            RequireEverydaySecretsThumbnailThread(page);
+            try
+            {
+                var candidate = await FindSchedulerThumbnailCandidateAsync(page, prompt, baselineCount, oldIds, recovering, oldImageSources);
+                if (candidate is not null)
+                {
+                    var source = await candidate.EvaluateAsync<string>("el => el.currentSrc || el.src || ''");
+                    if (!string.IsNullOrWhiteSpace(source))
+                    {
+                        if (!sawImage)
+                            log?.Invoke("Scheduler thumbnail: generated image detected; waiting for it to settle before downloading.");
+                        sawImage = true;
+                        stable = string.Equals(source, lastSource, StringComparison.Ordinal) ? stable + 1 : 1;
+                        lastSource = source;
+                        // Use a narrow stop control check instead of a broad
+                        // aria-label*=Stop selector that can match image UI.
+                        var busy = await AnyVisibleAsync(page, new[] {
+                            "[data-testid='stop-button']", "button[aria-label='Stop generating' i]",
+                            "button[aria-label='Stop response' i]", "button[aria-label='Stop streaming' i]"
+                        });
+                        if (!busy && stable >= 2)
+                        {
+                            RequireEverydaySecretsThumbnailThread(page);
+                            log?.Invoke("Scheduler thumbnail: downloading the generated image (attempt " + (++saveAttempts) + ").");
+                            if (await ChatGptImageAssetSaver.TrySaveSchedulerThumbnailAsync(
+                                page, candidate, destination, log, ct, allowScreenshot: saveAttempts >= 2,
+                                requireThread: () => RequireEverydaySecretsThumbnailThread(page)))
+                            {
+                                RequireEverydaySecretsThumbnailThread(page);
+                                log?.Invoke("Scheduler thumbnail: image downloaded and ready to assign.");
+                                return destination;
+                            }
+                            if (saveAttempts >= 4)
+                                throw new IOException("Thumbnail was generated, but its image could not be downloaded or saved. Retry Add Thumbnails to recover the same image.");
+                        }
+                    }
+                }
+                else
+                {
+                    stable = 0;
+                    lastSource = null;
+                    if (!reportedWaiting)
+                    {
+                        log?.Invoke("Scheduler thumbnail: waiting for the image in the matching reply, not older images in the conversation.");
+                        reportedWaiting = true;
+                    }
+                    if (!recovering && await ChatGptImageResponseGuard.NewTurnContainsRefusalAsync(page, assistantBaseline))
+                        throw new ChatGptImageRefusedException("The designated thumbnail conversation declined this image.");
+                }
+            }
+            catch (PlaywrightException ex)
+            {
+                log?.Invoke("Scheduler thumbnail: image element changed while loading: " + ex.Message.Split('\n')[0]);
+            }
+            await Task.Delay(1250, ct);
+        }
+        throw new TimeoutException(sawImage
+            ? "The thumbnail appeared but did not finish downloading. Retry Add Thumbnails to recover it."
+            : "No generated image could be located after the exact thumbnail prompt. No other conversation was used.");
+    }
+
+    public const string ShortsSchedulerThumbnailThread = "https://chatgpt.com/c/6b209bc2-1314-83ec-8b58-966af0858d50";
+
+    public static bool IsShortsSchedulerThumbnailThread(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
+        uri.Scheme == Uri.UriSchemeHttps &&
+        string.Equals(uri.Host, "chatgpt.com", StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(uri.AbsolutePath.TrimEnd('/'), "/c/6b209bc2-1314-83ec-8b58-966af0858d50", StringComparison.Ordinal);
+
+    public static string BuildShortsSchedulerThumbnailPrompt(string title)
+    {
+        if (string.IsNullOrWhiteSpace(title)) throw new ArgumentException("Video title is missing.");
+        return "make me a shorts thumbnail for \"" + title.Trim() + "\"";
+    }
+
+    private static void RequireShortsSchedulerThumbnailThread(IPage page)
+    {
+        if (page.IsClosed || !IsShortsSchedulerThumbnailThread(page.Url))
+            throw new InvalidOperationException("The designated thumbnail conversation is unavailable or changed. No other chat will be used. Sign in and open the exact supplied conversation.");
+    }
+
+    // This path never calls GetProjectPageAsync, RequestNewChat, or the
+    // generic image prompt routing helpers. Every selected video uses the
+    // same user-provided thread, with the literal requested prompt only.
+    public async Task<string> GenerateShortsSchedulerThumbnailAsync(
+        string title, ZeroVideoSettings settings, string destination, Action<string>? log, CancellationToken ct,
+        bool recoverUnassigned = false)
+    {
+        var prompt = BuildShortsSchedulerThumbnailPrompt(title);
+        await browser.EnsureStartedAsync(settings);
+        var page = browser.Context.Pages.FirstOrDefault(p => !p.IsClosed && IsShortsSchedulerThumbnailThread(p.Url));
+        if (page is null)
+        {
+            page = await browser.Context.NewPageAsync();
+            await page.GotoAsync(ShortsSchedulerThumbnailThread, new() { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = 120000 });
+        }
+        RequireShortsSchedulerThumbnailThread(page);
+        await page.BringToFrontAsync();
+        var profile = await profiles.LoadAsync(settings.AutomationProfilePath);
+        await ChatGptComposer.WaitForTextIdleAsync(page, profile.ChatGpt.PromptInputs, profile.ChatGpt.StopButtons, log, ct);
+        RequireShortsSchedulerThumbnailThread(page);
+
+        var users = page.Locator("[data-message-author-role='user']");
+        var baselineCount = await users.CountAsync();
+        var baselineIds = await users.EvaluateAllAsync<string[]>(
+            "els => els.map(e=>e.getAttribute('data-message-id')||e.closest('[data-message-id]')?.getAttribute('data-message-id')||'').filter(Boolean)");
+        var oldIds = baselineIds.ToHashSet(StringComparer.Ordinal);
+        var assistantBaseline = await ChatGptImageResponseGuard.AssistantTurnCountAsync(page);
+        var oldImageSources = (await page.Locator("img").EvaluateAllAsync<string[]>(
+            "els => [...new Set(els.flatMap(e=>[e.currentSrc,e.src]).filter(Boolean))]")).ToHashSet(StringComparer.Ordinal);
+
+        // If a previous run generated the exact latest requested thumbnail
+        // but failed to save it, recover it instead of paying for a new image.
+        // Replacement of an already assigned thumbnail still generates anew.
+        var recovery = recoverUnassigned
+            ? await FindSchedulerThumbnailCandidateAsync(page, prompt, baselineCount, oldIds, true)
+            : null;
+        var recovering = recovery is not null;
+        if (recovering)
+            log?.Invoke("Scheduler thumbnail: recovering the completed image from the latest matching prompt.");
+        else
+            await SendSchedulerThumbnailPromptAsync(page, prompt, profile.ChatGpt.PromptInputs,
+                profile.ChatGpt.SendButtons, profile.ChatGpt.StopButtons, baselineCount, oldIds,
+                () => RequireShortsSchedulerThumbnailThread(page), log, ct);
+
+        var deadline = DateTime.UtcNow.AddMinutes(10);
+        string? lastSource = null;
+        var stable = 0;
+        var sawImage = false;
+        var saveAttempts = 0;
+        var reportedWaiting = false;
+        while (DateTime.UtcNow < deadline)
+        {
+            ct.ThrowIfCancellationRequested();
+            RequireShortsSchedulerThumbnailThread(page);
+            try
+            {
+                var candidate = await FindSchedulerThumbnailCandidateAsync(page, prompt, baselineCount, oldIds, recovering, oldImageSources);
+                if (candidate is not null)
+                {
+                    var source = await candidate.EvaluateAsync<string>("el => el.currentSrc || el.src || ''");
+                    if (!string.IsNullOrWhiteSpace(source))
+                    {
+                        if (!sawImage)
+                            log?.Invoke("Scheduler thumbnail: generated image detected; waiting for it to settle before downloading.");
+                        sawImage = true;
+                        stable = string.Equals(source, lastSource, StringComparison.Ordinal) ? stable + 1 : 1;
+                        lastSource = source;
+                        // Use a narrow stop control check instead of a broad
+                        // aria-label*=Stop selector that can match image UI.
+                        var busy = await AnyVisibleAsync(page, new[] {
+                            "[data-testid='stop-button']", "button[aria-label='Stop generating' i]",
+                            "button[aria-label='Stop response' i]", "button[aria-label='Stop streaming' i]"
+                        });
+                        if (!busy && stable >= 2)
+                        {
+                            RequireShortsSchedulerThumbnailThread(page);
+                            log?.Invoke("Scheduler thumbnail: downloading the generated image (attempt " + (++saveAttempts) + ").");
+                            if (await ChatGptImageAssetSaver.TrySaveSchedulerThumbnailAsync(
+                                page, candidate, destination, log, ct, allowScreenshot: saveAttempts >= 2,
+                                requireThread: () => RequireShortsSchedulerThumbnailThread(page)))
+                            {
+                                RequireShortsSchedulerThumbnailThread(page);
+                                log?.Invoke("Scheduler thumbnail: image downloaded and ready to assign.");
+                                return destination;
+                            }
+                            if (saveAttempts >= 4)
+                                throw new IOException("Thumbnail was generated, but its image could not be downloaded or saved. Retry Add Thumbnails to recover the same image.");
+                        }
+                    }
+                }
+                else
+                {
+                    stable = 0;
+                    lastSource = null;
+                    if (!reportedWaiting)
+                    {
+                        log?.Invoke("Scheduler thumbnail: waiting for the image in the matching reply, not older images in the conversation.");
+                        reportedWaiting = true;
+                    }
+                    if (!recovering && await ChatGptImageResponseGuard.NewTurnContainsRefusalAsync(page, assistantBaseline))
+                        throw new ChatGptImageRefusedException("The designated thumbnail conversation declined this image.");
+                }
+            }
+            catch (PlaywrightException ex)
+            {
+                log?.Invoke("Scheduler thumbnail: image element changed while loading: " + ex.Message.Split('\n')[0]);
+            }
+            await Task.Delay(1250, ct);
+        }
+        throw new TimeoutException(sawImage
+            ? "The thumbnail appeared but did not finish downloading. Retry Add Thumbnails to recover it."
+            : "No generated image could be located after the exact thumbnail prompt. No other conversation was used.");
+    }
+
     // Generated image blocks can be siblings of the assistant text wrapper,
     // not descendants of [data-message-author-role=assistant]. Bind the
     // image to the latest exact user prompt using DOM order and turn
